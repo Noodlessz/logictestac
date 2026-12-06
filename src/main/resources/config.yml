@@ -10,11 +10,18 @@ movement:
   enforcement-mode: observe
   # Euclidean position error permitted after tick prediction and collision resolution.
   prediction-tolerance: 0.10
+  # Grim 2.0 Simulation offset thresholds; see notes below for semantic limits.
+  simulation:
+    threshold: 0.001
+    immediate-setback-threshold: 0.1
+    max-advantage: 1.0
+    max-ceiling: 4.0
+    setback-violation-threshold: 1.0
+    setback-decay-multiplier: 0.999
   # Packet gaps are bounded; each 50 ms interval advances one reconstructed client tick.
   max-packet-gap-seconds: 0.75
   max-prediction-ticks: 15
   step-height: 0.6
-  violations-before-setback: 3
   violation-decay-seconds: 4
   setback-grace-ms: 500
   max-packets-processed-per-tick: 512

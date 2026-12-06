@@ -15,6 +15,7 @@ public final class PlayerData {
     private long lastViolationMillis;
     private long lastNotificationMillis;
     private int movementViolations;
+    private double simulationAdvantage;
     private float yaw;
     private float pitch;
     private final PredictionReconciler predictionReconciler = new PredictionReconciler();
@@ -36,6 +37,7 @@ public final class PlayerData {
         this.movementInput = MovementEngine.Input.unknown();
         this.predictionReconciler.reset(MovementEngine.MotionState.initial());
         this.movementViolations = 0;
+        this.simulationAdvantage = 0.0;
         this.lastViolationMillis = 0;
     }
 
@@ -50,6 +52,7 @@ public final class PlayerData {
     public float yaw() { return yaw; }
     public float pitch() { return pitch; }
     public int movementViolations() { return movementViolations; }
+    public double simulationAdvantage() { return simulationAdvantage; }
     public long lastViolationMillis() { return lastViolationMillis; }
     public long lastNotificationMillis() { return lastNotificationMillis; }
 
@@ -95,6 +98,22 @@ public final class PlayerData {
         lastPacketNanos = packetNanos;
         lastSafeLocation = location.clone();
         recordRotation(location.getYaw(), location.getPitch(), packetNanos);
+    }
+
+    /** Adds a prediction offset to the bounded Grim-style cumulative advantage. */
+    public double addSimulationAdvantage(double offset, double ceiling) {
+        if (Double.isFinite(offset) && offset > 0.0) {
+            simulationAdvantage = Math.min(Math.max(0.0, ceiling), simulationAdvantage + offset);
+        }
+        return simulationAdvantage;
+    }
+
+    /** Decays cumulative advantage on a packet below the configured simulation threshold. */
+    public double decaySimulationAdvantage(double multiplier) {
+        if (Double.isFinite(multiplier) && multiplier >= 0.0 && multiplier <= 1.0) {
+            simulationAdvantage *= multiplier;
+        }
+        return simulationAdvantage;
     }
 
     public void addMovementViolation(long nowMillis) {
