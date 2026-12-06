@@ -22,7 +22,6 @@ movement:
   max-packet-gap-seconds: 0.75
   max-prediction-ticks: 15
   step-height: 0.6
-  violations-before-setback: 3
   violation-decay-seconds: 4
   setback-grace-ms: 500
   max-packets-processed-per-tick: 512
