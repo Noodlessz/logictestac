@@ -56,6 +56,26 @@ class MovementEngineTest {
     }
 
     @Test
+    void jumpIsStillPredictedWhenMovementPacketArrivesBeforeJumpInputPacket() {
+        var staleInput = new MovementEngine.Input(false, false, false, false,
+                false, false, false, true);
+        var result = evaluate(new MovementEngine.Position(0, 64, 0),
+                new MovementEngine.Position(0, 64.333, 0), MovementEngine.MotionState.initial(),
+                staleInput, NORMAL, 50_000_000L);
+        assertFalse(result.suspicious());
+    }
+
+    @Test
+    void movementDirectionIsNotRejectedWhenInputPacketOrderDiffers() {
+        var staleInput = new MovementEngine.Input(false, false, false, false,
+                false, false, false, true);
+        var result = evaluate(new MovementEngine.Position(0, 64, 0),
+                new MovementEngine.Position(0, 64, 0.098), MovementEngine.MotionState.initial(),
+                staleInput, NORMAL, 50_000_000L);
+        assertFalse(result.suspicious());
+    }
+
+    @Test
     void diagonalInputIsNormalizedAndDoesNotExceedCardinalInput() {
         var diagonal = new MovementEngine.Input(true, false, true, false,
                 false, false, false, true);
