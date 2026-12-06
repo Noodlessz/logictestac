@@ -86,7 +86,7 @@ class MovementEngineTest {
                 false, false, false, true);
         var result = MovementEngine.evaluate(new MovementEngine.Position(0, 64, 0),
                 new MovementEngine.Position(0, 64, 0), MovementEngine.MotionState.initial(),
-                input, NORMAL, 50_000_000L, SETTINGS, wall);
+                50_000_000L, input, NORMAL, SETTINGS, wall);
         assertFalse(result.suspicious());
         assertEquals(0.0, result.nextMotion().velocityX(), 1.0e-9);
     }

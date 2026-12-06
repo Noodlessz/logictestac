@@ -180,6 +180,8 @@ public final class LogicGuard extends JavaPlugin {
                 report(player, data, observation.check(), observation.detail());
             } else if (observation.type() == PacketObservation.Type.INPUT) {
                 data.recordMovementInput(observation.input(), observation.timestampNanos());
+            } else if (observation.type() == PacketObservation.Type.ROTATION) {
+                data.recordRotation(observation.yaw(), observation.pitch(), observation.timestampNanos());
             } else {
                 processMovement(player, data, observation);
             }
@@ -227,7 +229,7 @@ public final class LogicGuard extends JavaPlugin {
         PotionEffect jump = player.getPotionEffect(PotionEffectType.JUMP_BOOST);
         int speedAmp = speed == null ? -1 : speed.getAmplifier();
         int jumpAmp = jump == null ? -1 : jump.getAmplifier();
-        double yaw = observation.hasRotation() ? observation.yaw() : current.getYaw();
+        double yaw = observation.hasRotation() ? observation.yaw() : data.yaw();
         MovementEngine.Context context = movementContext(player, yaw, speedAmp, jumpAmp);
         MovementEngine.Settings settings = movementSettings();
         MovementEngine.Verdict verdict = MovementEngine.evaluate(previous, candidate, data.motionState(),
@@ -259,8 +261,8 @@ public final class LogicGuard extends JavaPlugin {
         }
 
         Location accepted = new Location(current.getWorld(), observation.x(), observation.y(), observation.z(),
-                observation.hasRotation() ? observation.yaw() : current.getYaw(),
-                observation.hasRotation() ? observation.pitch() : current.getPitch());
+                observation.hasRotation() ? observation.yaw() : data.yaw(),
+                observation.hasRotation() ? observation.pitch() : data.pitch());
         data.accept(candidate, nowNanos, accepted);
         data.setMotionState(verdict.nextMotion());
         if (data.movementViolations() > 0
