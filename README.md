@@ -1,42 +1,98 @@
-# LogicGuard 2.3.0 — Paper 1.21.11
+# LogicGuard 2.4.0 — Paper 1.21.11
 
-LogicGuard is a packet-aware Paper plugin for Java 21 using PacketEvents 2.14.0 or newer.
+LogicGuard is a packet-aware Paper plugin for Java 21 using PacketEvents 2.14.0 or newer. It combines packet invariant checks with a conservative, collision-aware predictor for ordinary on-foot movement.
+
+## Release posture
+
+**The safe default is observe-only.** LogicGuard reports movement anomalies but does not automatically teleport players. The movement model is not a complete recreation of the Minecraft 1.21.11 client, and special movement modes are intentionally exempt until they have dedicated, verified integrators.
+
+Do not use this plugin as the sole basis for punitive actions, bans, or production setbacks. Review notifications and server logs, and test against your own server configuration.
+
+## Requirements
+
+- Paper 1.21.11
+- Java 21
+- PacketEvents 2.14.0 or newer, installed separately and compatible with the Paper build
 
 ## Build
 
 ```bash
-mvn clean verify
+mvn --batch-mode --no-transfer-progress clean verify
 ```
 
-Paper API and PacketEvents are provided dependencies. Install PacketEvents separately on the server.
+Paper API and PacketEvents are provided dependencies. They are not bundled into the plugin JAR.
 
-## Movement architecture
+## Install
 
-The movement pipeline is deliberately split into six responsibilities:
+1. Build with the command above.
+2. Install a matching PacketEvents build on the server.
+3. Copy `target/logicguard-2.4.0.jar` into the Paper server's `plugins` directory.
+4. Start the server and inspect the startup log for dependency and registration errors.
+5. Keep `movement.enforcement-mode: observe` and `setback.enabled: false` while validating.
 
-1. **Version-pinned physics.** The walking integrator applies directional input shaping, ground/air acceleration, sprint, jump impulse, gravity, drag, friction, potion modifiers, and server velocity impulses. The formulas and constants are isolated in `MovementEngine`; adding a new Minecraft version should mean adding and testing a version profile rather than silently changing old behavior.
-2. **Prediction hypotheses.** `MovementEngine.evaluateAll` branches across legal directional/jump inputs on every reconstructed client tick, including changes between ticks and packet-observed versus server-observed sprint/sneak state. A bounded beam prevents exponential work; endpoint-compatible branches are passed to `PredictionReconciler`, which retains distinct motion states, deduplicates equivalents, and caps the global set. Incompatible velocities are never averaged into a made-up state.
-3. **Collision resolution.** The Paper adapter resolves the player's bounding box against the world's collision API, clips movement axis-by-axis, attempts a step path when allowed, and refuses to load chunks just to validate movement. Unloaded geometry is treated as unknown, not as empty space.
-4. **Packet timing.** Packet callbacks attach monotonic receive timestamps and enqueue immutable observations. The main thread ignores stale pre-teleport packets, bounds the queue, reconstructs elapsed 50 ms client ticks, and caps long gaps so a burst cannot create unlimited simulation work. Input and rotation are treated as independently ordered observations rather than assumed to be atomic with position.
-5. **Special movement modes.** `MovementEnvironment` classifies flight, spectator, gliding, vehicles, water, lava, swimming, climbing, bubble columns, riptide, levitation, slime bounce, and dead/sleeping states. These modes are explicitly separated from walking physics. Until a mode has its own verified vanilla integrator, it is conservatively exempt rather than incorrectly judged using walking equations. Ice, packed ice, blue ice, honey and supporting-block friction remain represented in the land context. Server velocity events provide the impulse path for knockback and externally applied motion.
-6. **Reconciliation.** Every hypothesis that explains a packet survives to the next packet; hypotheses that cannot explain it are pruned. If none survive, the best failed verdict is reported while the previous set is retained, preventing one reordered or anomalous packet from destroying all prediction history.
+The plugin requires PacketEvents and disables itself if the dependency/API is unavailable.
 
-## Accuracy boundaries
+## Configuration and enforcement
 
-This is a set-based, collision-aware walking predictor and a foundation for per-mode physics. It is **not yet a claim of complete vanilla 1.21.11 parity**. Dedicated integrators are still required for water/lava flow, ladder/vine motion, vehicles, elytra, riptide, slime bounce, piston displacement, entity pushing, cobweb/powder-snow effects, and every server/plugin-specific attribute or movement modifier. The Bukkit collision API is used as the server's collision-shape authority; it is not a byte-for-byte reimplementation of the client's internal collision iteration order. Those remaining cases need dedicated reference fixtures and live-server differential tests before strict setbacks are enabled.
+The two controls below are deliberately independent:
 
-## Packet threading
+```yaml
+movement:
+  enabled: true
+  enforcement-mode: observe # observe | setback
 
-PacketEvents callbacks only decode packet payloads and enqueue immutable observations. Bukkit player/world queries, movement simulation, notifications and setbacks are processed on the server thread. The queue is bounded.
+setback:
+  enabled: false
+```
 
-## Commands
+Setbacks are active only when **both** conditions are explicitly set:
 
-- `/logicguard info`
-- `/logicguard reload`
-- `logicguard.admin` and `logicguard.notify` permissions (op by default)
+```yaml
+movement:
+  enforcement-mode: setback
 
-## Regression coverage
+setback:
+  enabled: true
+```
 
-Tests cover normal movement, sprinting, jumping, diagonal input, knockback starting velocity, collision clipping, packet timing caps, invalid states, hypothesis deduplication/bounds/pruning, and existing packet-state and teleport-acknowledgement behavior.
+An absent or unrecognized enforcement mode fails closed to observe-only. This preserves the safe behavior when upgrading an existing server config that may still contain the old `setback.enabled: true` default. Enabling setbacks is an operator decision and should happen only after a controlled staging run with the actual plugin stack, latency profile, and representative player movement.
 
-A successful Maven build is not a substitute for live Paper 1.21.11 plus PacketEvents testing under real latency and plugin combinations.
+Use `/logicguard info` to inspect tracked players, queue depth, dropped observations, and the current enforcement mode. Use `/logicguard reload` to reload configuration.
+
+## What is currently checked
+
+- Held hotbar slot range and redundant slot transitions
+- Duplicate sprint/sneak state transitions
+- Teleport confirmation invariants
+- Finite movement coordinates and configured protocol bounds
+- A bounded walking prediction over reconstructed client ticks, with input/sprint/sneak alternatives
+- Paper collision-shape clipping and an endpoint collision guard
+- Server velocity events as starting-velocity hypotheses
+
+Packet callbacks enqueue immutable observations; Bukkit world/player operations are processed on the server thread. The queue is bounded and dropped observations are counted for operator visibility.
+
+## Known accuracy limits
+
+This release does **not** claim complete vanilla physics parity. These modes are classified and exempt from the walking predictor because dedicated verified integrators are not yet present:
+
+- Water and lava movement/flow
+- Vehicles and boats
+- Elytra/gliding and riptide
+- Ladders, vines, and other climbing
+- Slime bounce and piston displacement
+- Other special block, entity-pushing, and server/plugin-modified movement
+
+Collision handling uses Paper's world collision API and is not a byte-for-byte implementation of the client collision engine. Packet/input reconciliation is bounded, not exhaustive. Plugin-specific attributes and modifiers can still require compatibility work. The predictor should therefore be treated as a conservative signal, not definitive proof of cheating.
+
+## Production rollout checklist
+
+- Run `mvn clean verify` and retain the CI result for the exact release commit.
+- Test plugin enable/disable, joins, quits, respawns, teleports, world changes, and reloads on Paper 1.21.11.
+- Run a staging server with PacketEvents and the complete production plugin list.
+- Exercise ordinary walking, sprinting, jumping, knockback, collision edges, block transitions, high latency, jitter, packet loss, and server tick lag.
+- Confirm special movement modes are not incorrectly judged by walking physics.
+- Monitor queue depth and dropped observations under expected peak concurrency.
+- Keep observe-only until false positives have been understood and accepted.
+- Enable setbacks only after a human operator reviews staging evidence; maintain a rollback path.
+
+Automated Maven tests do not replace a live Paper/PacketEvents integration run. No live-server certification is implied by a successful build.

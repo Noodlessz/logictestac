@@ -7,6 +7,7 @@ import dev.logicguard.data.PlayerData;
 import dev.logicguard.data.PlayerDataManager;
 import dev.logicguard.listener.PlayerLifecycleListener;
 import dev.logicguard.movement.MovementEngine;
+import dev.logicguard.movement.EnforcementPolicy;
 import dev.logicguard.movement.MovementEnvironment;
 import dev.logicguard.packet.LogicPacketListener;
 import dev.logicguard.packet.PacketChecksConfig;
@@ -55,6 +56,12 @@ public final class LogicGuard extends JavaPlugin {
     public void onEnable() {
         saveDefaultConfig();
         refreshPacketChecksConfig();
+        if (isSetbackEnforcementEnabled()) {
+            getLogger().warning("Movement setbacks are explicitly enabled. Validate this build on a staging server "
+                    + "with your full plugin stack before production use; movement parity is not complete.");
+        } else {
+            getLogger().info("Movement checks are observe-only. Automatic setbacks are disabled by default.");
+        }
         if (!Bukkit.getPluginManager().isPluginEnabled("packetevents")) {
             getLogger().severe("PacketEvents is required. Install PacketEvents 2.14.0 or newer with 1.21.11 support.");
             Bukkit.getPluginManager().disablePlugin(this);
@@ -163,9 +170,19 @@ public final class LogicGuard extends JavaPlugin {
         return droppedObservations.get();
     }
 
+    /**
+     * Setbacks require two explicit configuration switches. Missing or invalid enforcement
+     * modes fail closed to observation-only, including on upgrades from older configs.
+     */
+    public boolean isSetbackEnforcementEnabled() {
+        return EnforcementPolicy.setbacksEnabled(
+                getConfig().getString("movement.enforcement-mode", "observe"),
+                getConfig().getBoolean("setback.enabled", false));
+    }
+
     private void processObservations() {
         int limit = Math.max(32, Math.min(8192,
-                getConfig().getInt("movement.max-packets-processed-per-tick", 1024)));
+                getConfig().getInt("movement.max-packets-processed-per-tick", 512)));
         for (int i = 0; i < limit; i++) {
             PacketObservation observation = observations.poll();
             if (observation == null) {
@@ -259,7 +276,7 @@ public final class LogicGuard extends JavaPlugin {
                     verdict.allowed(), data.movementViolations()));
 
             int threshold = Math.max(1, getConfig().getInt("movement.violations-before-setback", 3));
-            if (data.movementViolations() >= threshold && getConfig().getBoolean("setback.enabled", true)) {
+            if (data.movementViolations() >= threshold && isSetbackEnforcementEnabled()) {
                 setback(player, data);
             }
             return;

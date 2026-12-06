@@ -1,4 +1,4 @@
-# LogicGuard 2.2.0 — Paper 1.21.11 / Java 21 / PacketEvents 2.14.0
+# LogicGuard 2.4.0 — Paper 1.21.11 / Java 21 / PacketEvents 2.14.0
 
 collision:
   # Secondary endpoint-only guard after the tick predictor's swept axis collision.
@@ -6,6 +6,8 @@ collision:
 
 movement:
   enabled: true
+  # Safe default: collect/notify only. Use "setback" only after staging validation.
+  enforcement-mode: observe
   # Euclidean position error permitted after tick prediction and collision resolution.
   prediction-tolerance: 0.10
   # Packet gaps are bounded; each 50 ms interval advances one reconstructed client tick.
@@ -15,7 +17,7 @@ movement:
   violations-before-setback: 3
   violation-decay-seconds: 4
   setback-grace-ms: 500
-  max-packets-processed-per-tick: 1024
+  max-packets-processed-per-tick: 512
 
 logic:
   enabled: true
@@ -35,7 +37,8 @@ logic:
     max-absolute-pitch: 90.001
 
 setback:
-  enabled: true
+  # Second explicit gate; both this and movement.enforcement-mode: setback are required.
+  enabled: false
 
 notifications:
   enabled: true
