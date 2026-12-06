@@ -98,32 +98,40 @@ public final class MovementEngine {
     private static List<CandidateInput> candidateInputs(Input input, Context context,
                                                           MotionState motion) {
         List<CandidateInput> candidates = new ArrayList<>(18);
+
+        // Player-input and movement packets are independent packets. Their arrival order can
+        // differ, so a recently observed input packet is a hint, not an authoritative snapshot
+        // for the movement packet currently being checked. Keep the current sprint/sneak state,
+        // but evaluate all legal directional inputs and both jump states while grounded.
+        boolean sprinting = context.sprinting() || input != null && input.known() && input.sprint();
+        boolean sneaking = context.sneaking() || input != null && input.known() && input.sneak();
+
         if (input != null && input.known()) {
-            boolean sprinting = input.sprint() || context.sprinting();
             int forward = (input.forward() ? 1 : 0) - (input.backward() ? 1 : 0);
             int sideways = (input.left() ? 1 : 0) - (input.right() ? 1 : 0);
-            if (sprinting && forward < 0) {
-                forward = 0;
+            if (!(sprinting && forward < 0)) {
+                candidates.add(new CandidateInput(sideways, forward, input.jump(), sprinting, sneaking));
             }
-            candidates.add(new CandidateInput(sideways, forward, input.jump(),
-                    sprinting, input.sneak() || context.sneaking()));
-            return candidates;
         }
 
-        boolean sprinting = context.sprinting();
-        boolean sneaking = context.sneaking();
         for (int sideways = -1; sideways <= 1; sideways++) {
             for (int forward = -1; forward <= 1; forward++) {
                 if (sprinting && forward < 0) {
                     continue;
                 }
-                candidates.add(new CandidateInput(sideways, forward, false, sprinting, sneaking));
+                addCandidate(candidates, new CandidateInput(sideways, forward, false, sprinting, sneaking));
                 if (motion.onGround()) {
-                    candidates.add(new CandidateInput(sideways, forward, true, sprinting, sneaking));
+                    addCandidate(candidates, new CandidateInput(sideways, forward, true, sprinting, sneaking));
                 }
             }
         }
         return candidates;
+    }
+
+    private static void addCandidate(List<CandidateInput> candidates, CandidateInput candidate) {
+        if (!candidates.contains(candidate)) {
+            candidates.add(candidate);
+        }
     }
 
     private static Prediction simulate(Position start, MotionState initialMotion,
