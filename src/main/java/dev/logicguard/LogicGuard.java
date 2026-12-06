@@ -296,7 +296,7 @@ public final class LogicGuard extends JavaPlugin {
                                                    int speedAmplifier, int jumpAmplifier) {
         AttributeInstance movementAttribute = player.getAttribute(Attribute.MOVEMENT_SPEED);
         double movementSpeed = movementAttribute == null
-                ? player.getWalkSpeed() / 2.0 : movementAttribute.getBaseValue();
+                ? player.getWalkSpeed() / 2.0 : movementAttribute.getValue();
         double gravity = attributeValue(player, Attribute.GRAVITY, 0.08);
         double jumpStrength = attributeValue(player, Attribute.JUMP_STRENGTH, 0.42);
         return new MovementEngine.Context(false, movementSpeed, gravity, jumpStrength,
