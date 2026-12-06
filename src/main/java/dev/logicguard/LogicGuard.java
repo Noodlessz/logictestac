@@ -474,17 +474,7 @@ public final class LogicGuard extends JavaPlugin {
     }
 
     private boolean isExempt(Player player) {
-        GameMode mode = player.getGameMode();
-        if (mode == GameMode.CREATIVE || mode == GameMode.SPECTATOR) return true;
-        if (player.isDead() || player.isSleeping()) return true;
-        if (player.isFlying() || player.isGliding() || player.isInsideVehicle()
-                || player.isSwimming() || player.isClimbing() || player.isInBubbleColumn()) return true;
-        if (player.hasPotionEffect(PotionEffectType.LEVITATION)) return true;
-        if (player.isInWater() || player.isInLava() || player.isRiptiding()) return true;
-        Material feet = player.getLocation().getBlock().getType();
-        if (feet == Material.SLIME_BLOCK) return true;
-        return feet == Material.AIR
-                && player.getLocation().getBlock().getRelative(BlockFace.DOWN).getType() == Material.SLIME_BLOCK;
+        return MovementEnvironment.requiresDedicatedSimulation(MovementEnvironment.classify(player));
     }
 
     private void setback(Player player, PlayerData data) {
