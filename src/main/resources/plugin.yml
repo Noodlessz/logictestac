@@ -1,0 +1,17 @@
+name: LogicGuard
+version: 2.1.0
+main: dev.logicguard.LogicGuard
+api-version: '1.21.11'
+authors: [LogicGuard]
+description: Packet-aware logic validation and conservative movement prediction.
+depend: [packetevents]
+commands:
+  logicguard:
+    description: LogicGuard administration
+    usage: /logicguard <info|reload>
+    permission: logicguard.admin
+permissions:
+  logicguard.admin:
+    default: op
+  logicguard.notify:
+    default: op

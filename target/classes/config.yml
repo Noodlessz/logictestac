@@ -1,0 +1,46 @@
+# LogicGuard 2.1.0 — Paper 1.21.11 / Java 21 / PacketEvents 2.14.0
+
+collision:
+  # Secondary endpoint-only check; does not attempt a full collision sweep.
+  endpoint-check-enabled: true
+
+movement:
+  enabled: true
+  # Conservative speed envelope. Buffers are per tick and scale with elapsed packet time.
+  max-horizontal-speed: 8.5
+  max-upward-speed: 9.5
+  horizontal-buffer: 0.08
+  vertical-buffer: 0.10
+  # Server-applied impulses from PlayerVelocityEvent get a short, decaying allowance.
+  velocity-multiplier: 1.25
+  violations-before-setback: 3
+  violation-decay-seconds: 4
+  # Packet gaps are capped to avoid huge allowances after long idle/network pauses.
+  max-packet-gap-seconds: 0.75
+  setback-grace-ms: 500
+  max-packets-processed-per-tick: 1024
+
+logic:
+  enabled: true
+  held-slot:
+    enabled: true
+    cancel-impossible-packets: true
+  entity-action:
+    enabled: true
+    cancel-duplicate-sprint-sneak-transitions: true
+  teleport-ack:
+    enabled: true
+    cancel-unexpected-confirmations: true
+  movement-packet:
+    enabled: true
+    cancel-invalid-packets: true
+    max-absolute-coordinate: 30000000.0
+    max-absolute-pitch: 90.001
+
+setback:
+  enabled: true
+
+notifications:
+  enabled: true
+  permission: logicguard.notify
+  per-player-cooldown-ms: 1500

@@ -1,0 +1,4 @@
+dev\logicguard\movement\MovementEngineTest.class
+dev\logicguard\movement\PacketInvariantStateTest.class
+dev\logicguard\movement\PacketChecksConfigTest.class
+dev\logicguard\movement\TeleportAckTrackerTest.class
