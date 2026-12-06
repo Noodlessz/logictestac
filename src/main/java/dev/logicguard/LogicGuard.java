@@ -7,6 +7,7 @@ import dev.logicguard.data.PlayerData;
 import dev.logicguard.data.PlayerDataManager;
 import dev.logicguard.listener.PlayerLifecycleListener;
 import dev.logicguard.movement.MovementEngine;
+import dev.logicguard.movement.MovementEnvironment;
 import dev.logicguard.packet.LogicPacketListener;
 import dev.logicguard.packet.PacketChecksConfig;
 import dev.logicguard.packet.PacketInvariantState;
@@ -232,9 +233,13 @@ public final class LogicGuard extends JavaPlugin {
         double yaw = observation.hasRotation() ? observation.yaw() : data.yaw();
         MovementEngine.Context context = movementContext(player, yaw, speedAmp, jumpAmp);
         MovementEngine.Settings settings = movementSettings();
-        MovementEngine.Verdict verdict = MovementEngine.evaluate(previous, candidate, data.motionState(),
-                Math.max(0, nowNanos - data.lastPacketNanos()), data.movementInput(nowNanos),
-                context, settings, collisionResolver(player, current));
+        MovementEngine.CollisionResolver resolver = collisionResolver(player, current);
+        MovementEngine.Input input = data.movementInput(nowNanos);
+        long elapsed = Math.max(0, nowNanos - data.lastPacketNanos());
+        MovementEngine.Verdict verdict = data.predictionReconciler().reconcile(
+                previous, candidate, elapsed, input, context, settings, resolver,
+                state -> MovementEngine.evaluate(previous, candidate, state, elapsed, input,
+                        context, settings, resolver));
 
         if (!verdict.suspicious() && getConfig().getBoolean("collision.endpoint-check-enabled", true)
                 && endsInsideCollision(player, candidate)) {
@@ -264,7 +269,6 @@ public final class LogicGuard extends JavaPlugin {
                 observation.hasRotation() ? observation.yaw() : data.yaw(),
                 observation.hasRotation() ? observation.pitch() : data.pitch());
         data.accept(candidate, nowNanos, accepted);
-        data.setMotionState(verdict.nextMotion());
         if (data.movementViolations() > 0
                 && System.currentTimeMillis() - data.lastViolationMillis() > 1000L) {
             data.decayMovementViolations();
@@ -470,17 +474,7 @@ public final class LogicGuard extends JavaPlugin {
     }
 
     private boolean isExempt(Player player) {
-        GameMode mode = player.getGameMode();
-        if (mode == GameMode.CREATIVE || mode == GameMode.SPECTATOR) return true;
-        if (player.isDead() || player.isSleeping()) return true;
-        if (player.isFlying() || player.isGliding() || player.isInsideVehicle()
-                || player.isSwimming() || player.isClimbing() || player.isInBubbleColumn()) return true;
-        if (player.hasPotionEffect(PotionEffectType.LEVITATION)) return true;
-        if (player.isInWater() || player.isInLava() || player.isRiptiding()) return true;
-        Material feet = player.getLocation().getBlock().getType();
-        if (feet == Material.SLIME_BLOCK) return true;
-        return feet == Material.AIR
-                && player.getLocation().getBlock().getRelative(BlockFace.DOWN).getType() == Material.SLIME_BLOCK;
+        return MovementEnvironment.requiresDedicatedSimulation(MovementEnvironment.classify(player));
     }
 
     private void setback(Player player, PlayerData data) {

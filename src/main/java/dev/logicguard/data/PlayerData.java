@@ -1,6 +1,7 @@
 package dev.logicguard.data;
 
 import dev.logicguard.movement.MovementEngine;
+import dev.logicguard.movement.PredictionReconciler;
 import org.bukkit.Location;
 import org.bukkit.util.Vector;
 
@@ -16,7 +17,7 @@ public final class PlayerData {
     private int movementViolations;
     private float yaw;
     private float pitch;
-    private MovementEngine.MotionState motionState = MovementEngine.MotionState.initial();
+    private final PredictionReconciler predictionReconciler = new PredictionReconciler();
     private MovementEngine.Input movementInput = MovementEngine.Input.unknown();
 
     public PlayerData(Location initial) {
@@ -33,7 +34,7 @@ public final class PlayerData {
         this.yaw = location.getYaw();
         this.pitch = location.getPitch();
         this.movementInput = MovementEngine.Input.unknown();
-        this.motionState = MovementEngine.MotionState.initial();
+        this.predictionReconciler.reset(MovementEngine.MotionState.initial());
         this.movementViolations = 0;
         this.lastViolationMillis = 0;
     }
@@ -42,7 +43,10 @@ public final class PlayerData {
     public Location lastSafeLocation() { return lastSafeLocation == null ? null : lastSafeLocation.clone(); }
     public MovementEngine.Position lastPacketPosition() { return lastPacketPosition; }
     public long lastPacketNanos() { return lastPacketNanos; }
-    public MovementEngine.MotionState motionState() { return motionState; }
+    public MovementEngine.MotionState motionState() {
+        return predictionReconciler.hypotheses().getFirst();
+    }
+    public PredictionReconciler predictionReconciler() { return predictionReconciler; }
     public float yaw() { return yaw; }
     public float pitch() { return pitch; }
     public int movementViolations() { return movementViolations; }
@@ -58,8 +62,8 @@ public final class PlayerData {
     public void recordVelocityImpulse(Vector velocity, boolean onGround) {
         if (velocity == null || !Double.isFinite(velocity.getX()) || !Double.isFinite(velocity.getY())
                 || !Double.isFinite(velocity.getZ())) return;
-        motionState = new MovementEngine.MotionState(
-                velocity.getX(), velocity.getY(), velocity.getZ(), onGround);
+        predictionReconciler.reset(new MovementEngine.MotionState(
+                velocity.getX(), velocity.getY(), velocity.getZ(), onGround));
     }
 
     public void recordMovementInput(MovementEngine.Input input, long packetNanos) {
@@ -76,7 +80,7 @@ public final class PlayerData {
     }
 
     public void setMotionState(MovementEngine.MotionState state) {
-        if (state != null && state.isFinite()) motionState = state;
+        if (state != null && state.isFinite()) predictionReconciler.reset(state);
     }
 
     public void observeDuringGrace(MovementEngine.Position position, long packetNanos) {
