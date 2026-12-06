@@ -264,24 +264,51 @@ public final class LogicGuard extends JavaPlugin {
                     verdict.elapsedSeconds(), verdict.nextMotion());
         }
 
-        if (verdict.suspicious()) {
+        double simulationThreshold = finiteConfig("movement.simulation.threshold", 0.001, 0.000001, 1.0);
+        double offset = verdict.observed();
+        boolean simulationFlag = Double.isFinite(offset) && offset >= simulationThreshold;
+        boolean suspicious = verdict.suspicious() || simulationFlag;
+
+        if (suspicious) {
             long nowMillis = System.currentTimeMillis();
             long decayMillis = getConfig().getLong("movement.violation-decay-seconds", 4) * 1000L;
             if (nowMillis - data.lastViolationMillis() > decayMillis) {
                 data.clearMovementViolations();
             }
             data.addMovementViolation(nowMillis);
-            notifyStaff(player, data, String.format(java.util.Locale.ROOT,
-                    "movement %s %.3f > %.3f (VL %d)", verdict.check(), verdict.observed(),
-                    verdict.allowed(), data.movementViolations()));
 
-            int threshold = Math.max(1, getConfig().getInt("movement.violations-before-setback", 3));
-            if (data.movementViolations() >= threshold && isSetbackEnforcementEnabled()) {
+            double maxCeiling = finiteConfig("movement.simulation.max-ceiling", 4.0, 0.001, 100.0);
+            double advantage = data.addSimulationAdvantage(offset, maxCeiling);
+            double immediateThreshold = finiteConfig(
+                    "movement.simulation.immediate-setback-threshold", 0.1, 0.001, 10.0);
+            double maxAdvantage = finiteConfig("movement.simulation.max-advantage", 1.0, 0.001, 100.0);
+            double setbackVl = finiteConfig(
+                    "movement.simulation.setback-violation-threshold", 1.0, 1.0, 1000.0);
+            boolean setbackThresholdReached = offset >= immediateThreshold || advantage >= maxAdvantage;
+            notifyStaff(player, data, String.format(java.util.Locale.ROOT,
+                    "movement %s offset %.5f (advantage %.3f/%.3f, VL %d)",
+                    verdict.check(), offset, advantage, maxCeiling, data.movementViolations()));
+
+            if (setbackThresholdReached && data.movementViolations() >= setbackVl
+                    && isSetbackEnforcementEnabled()) {
                 setback(player, data);
+                return;
+            }
+
+            // If the predictor found a compatible path but its residual exceeds Grim's
+            // configured flag threshold, advance the accepted packet baseline to avoid drift.
+            if (!verdict.suspicious()) {
+                Location accepted = new Location(current.getWorld(), observation.x(), observation.y(),
+                        observation.z(), observation.hasRotation() ? observation.yaw() : data.yaw(),
+                        observation.hasRotation() ? observation.pitch() : data.pitch());
+                data.accept(candidate, nowNanos, accepted);
             }
             return;
         }
 
+        double decayMultiplier = finiteConfig(
+                "movement.simulation.setback-decay-multiplier", 0.999, 0.0, 1.0);
+        data.decaySimulationAdvantage(decayMultiplier);
         Location accepted = new Location(current.getWorld(), observation.x(), observation.y(), observation.z(),
                 observation.hasRotation() ? observation.yaw() : data.yaw(),
                 observation.hasRotation() ? observation.pitch() : data.pitch());
