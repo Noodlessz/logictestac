@@ -1,7 +1,9 @@
 package dev.logicguard.movement;
 
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 
 /**
  * A version-pinned walking predictor for the Minecraft 1.21.11 movement path.
@@ -81,12 +83,13 @@ public final class MovementEngine {
         branches.add(new Branch(previous, previousMotion));
         for (int tick = 0; tick < ticks; tick++) {
             List<Branch> expanded = new ArrayList<>();
+            Set<BranchKey> seen = new HashSet<>();
             for (Branch branch : branches) {
                 for (CandidateInput candidate : candidateInputs(input, context, branch.motion())) {
                     Prediction prediction = simulateTick(branch.position(), branch.motion(), candidate,
                             context, settings, collisionResolver);
                     if (prediction.motion().isFinite() && prediction.position().isFinite()) {
-                        addBranch(expanded, new Branch(prediction.position(), prediction.motion()));
+                        addBranch(expanded, seen, new Branch(prediction.position(), prediction.motion()));
                     }
                 }
             }
@@ -183,19 +186,14 @@ public final class MovementEngine {
         }
     }
 
-    private static void addBranch(List<Branch> branches, Branch candidate) {
-        for (Branch branch : branches) {
-            if (Math.abs(branch.position().x() - candidate.position().x()) < 1.0e-4
-                    && Math.abs(branch.position().y() - candidate.position().y()) < 1.0e-4
-                    && Math.abs(branch.position().z() - candidate.position().z()) < 1.0e-4
-                    && Math.abs(branch.motion().velocityX() - candidate.motion().velocityX()) < 1.0e-4
-                    && Math.abs(branch.motion().velocityY() - candidate.motion().velocityY()) < 1.0e-4
-                    && Math.abs(branch.motion().velocityZ() - candidate.motion().velocityZ()) < 1.0e-4
-                    && branch.motion().onGround() == candidate.motion().onGround()) {
-                return;
-            }
+    private static void addBranch(List<Branch> branches, Set<BranchKey> seen, Branch candidate) {
+        BranchKey key = new BranchKey(candidate.position().x(), candidate.position().y(),
+                candidate.position().z(), candidate.motion().velocityX(),
+                candidate.motion().velocityY(), candidate.motion().velocityZ(),
+                candidate.motion().onGround());
+        if (seen.add(key)) {
+            branches.add(candidate);
         }
-        branches.add(candidate);
     }
 
     private static Prediction simulateTick(Position position, MotionState initialMotion,
@@ -410,6 +408,10 @@ public final class MovementEngine {
     }
 
     private record Branch(Position position, MotionState motion) {
+    }
+
+    private record BranchKey(double x, double y, double z, double velocityX,
+                             double velocityY, double velocityZ, boolean onGround) {
     }
 
     private record Prediction(Position position, MotionState motion) {
