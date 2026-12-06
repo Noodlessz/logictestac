@@ -20,6 +20,8 @@ public final class LogicGuardCommand implements CommandExecutor {
             plugin.reloadConfig();
             plugin.refreshPacketChecksConfig();
             sender.sendMessage("§aLogicGuard configuration reloaded.");
+            sender.sendMessage("§7Movement enforcement: §f"
+                    + (plugin.isSetbackEnforcementEnabled() ? "SETBACK (explicit opt-in)" : "OBSERVE ONLY"));
             return true;
         }
         if (args.length == 1 && args[0].equalsIgnoreCase("info")) {
@@ -28,7 +30,9 @@ public final class LogicGuardCommand implements CommandExecutor {
             sender.sendMessage("§7Packet queue: §f" + plugin.packetQueueSize());
             sender.sendMessage("§7Dropped observations: §f" + plugin.droppedObservations());
             sender.sendMessage("§7Packet layer: §aPacketEvents active");
-            sender.sendMessage("§7Movement: §fconservative packet kinematic envelope");
+            sender.sendMessage("§7Movement: §fconservative walking predictor; special modes exempt");
+            sender.sendMessage("§7Enforcement: §f"
+                    + (plugin.isSetbackEnforcementEnabled() ? "SETBACK (explicit opt-in)" : "OBSERVE ONLY"));
             return true;
         }
         sender.sendMessage("§e/logicguard <info|reload>");

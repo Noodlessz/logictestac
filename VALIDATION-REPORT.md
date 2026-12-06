@@ -1,18 +1,26 @@
-# LogicGuard 2.1.0 — Validation report
+# LogicGuard 2.4.0 — Validation report
 
-## Checks completed in this environment
+## Automated verification
 
-- Runtime: OpenJDK 21.0.12.1.
-- Compiled the pure-Java movement, packet-invariant, packet-config, and teleport-ack classes with `javac -Xlint:all -Werror`.
-- Compiled and executed 29 test methods from the matching test classes using a temporary lightweight JUnit-compatible test harness: **29 passed, 0 failed**.
-- Parsed all 16 Java source files with the JDK compiler parser: **syntax pass**. This parses source but does not type-check Bukkit/Paper/PacketEvents integration classes.
-- Parsed `pom.xml`, `plugin.yml`, and `config.yml`: **pass**.
+- GitHub Actions workflow: [Maven verify](https://github.com/Noodlessz/logictestac/actions/runs/47689843291)
+- Verified commit: `a2310c0e689e393037828b19adb7fe91e4d2d45e`
+- Runtime: GitHub Actions Ubuntu runner with Temurin Java 21
+- Command: `mvn --batch-mode --no-transfer-progress clean verify`
+- Result: **passed** (compile, test, and Maven verify lifecycle completed successfully)
+- Additional regression coverage: fail-closed enforcement policy tests for missing, invalid, observe-only, and explicitly opted-in setback modes.
 
-## Checks not completed
+## Live validation not completed
 
-- `mvn clean verify` was not run. Maven is not installed in the authoring environment, and dependency downloads could not resolve external hosts. Therefore no compiled plugin JAR is included.
-- No live Paper 1.21.11 + PacketEvents server was available. Plugin loading, runtime packet callbacks, real player movement, setbacks, and compatibility with other plugins still require an integration run.
+No live Paper 1.21.11 + PacketEvents staging server was available during this change. The following still require an operator-controlled test environment:
+
+- Plugin startup/shutdown and packet listener lifecycle on the target Paper build
+- Real client movement differential testing, including special modes and collision edge cases
+- Latency, jitter, packet loss, and server tick-lag testing
+- Compatibility with the complete production plugin stack
+- False-positive observation over a representative player population
 
 ## Release status
 
-This archive is a tested **beta source release**, not a certified bug-free production anticheat. In particular, movement validation is still a conservative kinematic envelope plus endpoint collision guard, not a complete tick-by-tick recreation of Minecraft 1.21.11 movement physics. Do not enable automatic setbacks on a public production server until you have run `mvn clean verify` and exercised it on a disposable test server with your actual plugins and latency conditions.
+This is a **production-safety hardening update**, not a certification of complete Minecraft physics parity. The supported movement predictor remains conservative walking-only validation. Water/lava, vehicles, elytra, ladders/climbing, riptide, slime bounce, piston displacement, and other special modes remain exempt. Paper's collision API is not a byte-for-byte client collision implementation.
+
+Automatic setbacks are disabled by default. They require both `movement.enforcement-mode: setback` and `setback.enabled: true`. Keep observe-only mode enabled until the live validation checklist in README.md has passed on a representative staging server.
