@@ -279,7 +279,7 @@ public final class LogicGuard extends JavaPlugin {
         double gravity = attributeValue(player, Attribute.GRAVITY, 0.08);
         double jumpStrength = attributeValue(player, Attribute.JUMP_STRENGTH, 0.42);
         return new MovementEngine.Context(false, movementSpeed, gravity, jumpStrength,
-                groundFriction(player), 0.91, 0.3, blockSpeedFactor(player),
+                groundFriction(player), 0.98, 0.3, blockSpeedFactor(player),
                 speedAmplifier, jumpAmplifier, yaw, player.isSprinting(), player.isSneaking(),
                 player.hasGravity());
     }
