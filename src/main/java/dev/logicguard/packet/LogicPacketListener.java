@@ -7,11 +7,13 @@ import com.github.retrooper.packetevents.protocol.packettype.PacketType;
 import com.github.retrooper.packetevents.protocol.player.User;
 import com.github.retrooper.packetevents.wrapper.play.client.WrapperPlayClientEntityAction;
 import com.github.retrooper.packetevents.wrapper.play.client.WrapperPlayClientHeldItemChange;
+import com.github.retrooper.packetevents.wrapper.play.client.WrapperPlayClientPlayerInput;
 import com.github.retrooper.packetevents.wrapper.play.client.WrapperPlayClientPlayerPosition;
 import com.github.retrooper.packetevents.wrapper.play.client.WrapperPlayClientPlayerPositionAndRotation;
 import com.github.retrooper.packetevents.wrapper.play.client.WrapperPlayClientPlayerRotation;
 import com.github.retrooper.packetevents.wrapper.play.client.WrapperPlayClientTeleportConfirm;
 import dev.logicguard.LogicGuard;
+import dev.logicguard.movement.MovementEngine;
 
 import java.util.UUID;
 
@@ -42,9 +44,7 @@ public final class LogicPacketListener extends PacketListenerAbstract {
             PacketInvariantState state = plugin.packetState(uuid);
             boolean accepted = state.acceptHeldSlot(slot);
             if (!accepted) {
-                if (checks.cancelHeldSlot()) {
-                    event.setCancelled(true);
-                }
+                if (checks.cancelHeldSlot()) event.setCancelled(true);
                 String why = slot < 0 || slot > 8 ? "slot outside hotbar range: " + slot
                         : "redundant held-slot packet for already-selected slot " + slot;
                 plugin.offerPacketObservation(PacketObservation.violation(uuid, "HeldSlot", why));
@@ -72,9 +72,7 @@ public final class LogicPacketListener extends PacketListenerAbstract {
             String action = wrapper.getAction().name();
             PacketInvariantState state = plugin.packetState(uuid);
             if (!state.acceptAction(action)) {
-                if (checks.cancelEntityAction()) {
-                    event.setCancelled(true);
-                }
+                if (checks.cancelEntityAction()) event.setCancelled(true);
                 plugin.offerPacketObservation(PacketObservation.violation(uuid, "EntityAction",
                         "redundant player-state transition: " + action));
             }
@@ -82,6 +80,15 @@ public final class LogicPacketListener extends PacketListenerAbstract {
         }
 
         if (!checks.movementPacketEnabled()) return;
+
+        if (event.getPacketType() == PacketType.Play.Client.PLAYER_INPUT) {
+            WrapperPlayClientPlayerInput wrapper = new WrapperPlayClientPlayerInput(event);
+            MovementEngine.Input input = new MovementEngine.Input(
+                    wrapper.isForward(), wrapper.isBackward(), wrapper.isLeft(), wrapper.isRight(),
+                    wrapper.isJump(), wrapper.isShift(), wrapper.isSprint(), true);
+            plugin.offerPacketObservation(PacketObservation.input(uuid, System.nanoTime(), input));
+            return;
+        }
 
         if (event.getPacketType() == PacketType.Play.Client.PLAYER_POSITION) {
             WrapperPlayClientPlayerPosition wrapper = new WrapperPlayClientPlayerPosition(event);
@@ -106,7 +113,9 @@ public final class LogicPacketListener extends PacketListenerAbstract {
             if (checks.cancelInvalidMovement()) event.setCancelled(true);
             plugin.offerPacketObservation(PacketObservation.violation(uuid, "RotationPacket",
                     "non-finite rotation or pitch outside configured bounds"));
+            return;
         }
+        plugin.offerPacketObservation(PacketObservation.rotation(uuid, System.nanoTime(), yaw, pitch));
     }
 
     private void handlePosition(PacketReceiveEvent event, UUID uuid, double x, double y, double z,
@@ -119,11 +128,10 @@ public final class LogicPacketListener extends PacketListenerAbstract {
         boolean inRange = Math.abs(x) <= maxCoordinate && Math.abs(y) <= maxCoordinate
                 && Math.abs(z) <= maxCoordinate && (!hasRotation || Math.abs(pitch) <= maxPitch);
         if (!finite || !inRange) {
-            if (checks.cancelInvalidMovement()) {
-                event.setCancelled(true);
-            }
+            if (checks.cancelInvalidMovement()) event.setCancelled(true);
             plugin.offerPacketObservation(PacketObservation.violation(uuid, "MovementPacket",
-                    finite ? "coordinate or pitch outside protocol-safe bounds" : "non-finite movement coordinate/rotation"));
+                    finite ? "coordinate or pitch outside protocol-safe bounds"
+                            : "non-finite movement coordinate/rotation"));
             return;
         }
         plugin.offerPacketObservation(PacketObservation.movement(uuid, System.nanoTime(), x, y, z,

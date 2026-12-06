@@ -5,145 +5,108 @@ import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
 class MovementEngineTest {
-    private final MovementEngine.Settings settings = new MovementEngine.Settings(
-            9.5, 12.0, 0.18, 0.10, 1.25, 0.75);
-    private final MovementEngine.Context normal = new MovementEngine.Context(
-            false, -1, -1, 0, 0, 0);
+    private static final MovementEngine.Settings SETTINGS =
+            new MovementEngine.Settings(0.12, 0.75, 15, 0.6);
+    private static final MovementEngine.Context NORMAL =
+            new MovementEngine.Context(false, 0.1, 0.08, 0.42, 0.6, 0.91,
+                    0.3, 1.0, -1, -1, 0, false, false, true);
+
+    private MovementEngine.Verdict evaluate(MovementEngine.Position from,
+                                            MovementEngine.Position to,
+                                            MovementEngine.MotionState motion,
+                                            MovementEngine.Input input,
+                                            MovementEngine.Context context,
+                                            long elapsed) {
+        return MovementEngine.evaluate(from, to, motion, elapsed, input, context,
+                SETTINGS, null);
+    }
 
     @Test
-    void normalSprintStepIsAccepted() {
-        var result = MovementEngine.evaluate(new MovementEngine.Position(0, 64, 0),
-                new MovementEngine.Position(0.29, 64, 0), 50_000_000L, normal, settings);
+    void normalWalkingUsesTickAccelerationAndCarriesVelocity() {
+        var input = new MovementEngine.Input(true, false, false, false,
+                false, false, false, true);
+        var first = evaluate(new MovementEngine.Position(0, 64, 0),
+                new MovementEngine.Position(0, 64, 0.098), MovementEngine.MotionState.initial(),
+                input, NORMAL, 50_000_000L);
+        assertFalse(first.suspicious());
+        assertTrue(first.nextMotion().velocityZ() > 0.0);
+    }
+
+    @Test
+    void sprintingUsesSprintAttributeAndForwardOnlyInput() {
+        var sprint = new MovementEngine.Input(true, false, false, false,
+                false, false, true, true);
+        var sprintContext = new MovementEngine.Context(false, 0.1, 0.08, 0.42, 0.6, 0.91,
+                0.3, 1.0, -1, -1, 0, true, false, true);
+        var result = evaluate(new MovementEngine.Position(0, 64, 0),
+                new MovementEngine.Position(0, 64, 0.1274), MovementEngine.MotionState.initial(),
+                sprint, sprintContext, 50_000_000L);
         assertFalse(result.suspicious());
     }
 
     @Test
-    void extremeHorizontalStepIsRejected() {
-        var result = MovementEngine.evaluate(new MovementEngine.Position(0, 64, 0),
-                new MovementEngine.Position(3.0, 64, 0), 50_000_000L, normal, settings);
-        assertTrue(result.suspicious());
-        assertEquals("horizontal", result.check());
+    void groundedJumpAppliesJumpStrengthAndGravity() {
+        var jump = new MovementEngine.Input(false, false, false, false,
+                true, false, false, true);
+        var result = evaluate(new MovementEngine.Position(0, 64, 0),
+                new MovementEngine.Position(0, 64.42, 0), MovementEngine.MotionState.initial(),
+                jump, NORMAL, 50_000_000L);
+        assertFalse(result.suspicious());
+        assertTrue(result.nextMotion().velocityY() > 0.0);
     }
 
     @Test
-    void extremeUpwardStepIsRejected() {
-        var result = MovementEngine.evaluate(new MovementEngine.Position(0, 64, 0),
-                new MovementEngine.Position(0, 67, 0), 50_000_000L, normal, settings);
-        assertTrue(result.suspicious());
-        assertEquals("vertical-up", result.check());
+    void diagonalInputIsNormalizedAndDoesNotExceedCardinalInput() {
+        var diagonal = new MovementEngine.Input(true, false, true, false,
+                false, false, false, true);
+        var result = evaluate(new MovementEngine.Position(0, 64, 0),
+                new MovementEngine.Position(0.069, 64, 0.069), MovementEngine.MotionState.initial(),
+                diagonal, NORMAL, 50_000_000L);
+        assertFalse(result.suspicious());
+        assertEquals(Math.abs(result.nextMotion().velocityX()),
+                Math.abs(result.nextMotion().velocityZ()), 0.0001);
     }
 
     @Test
-    void fastDownwardFallIsNotMistakenForFlyCheat() {
-        var result = MovementEngine.evaluate(new MovementEngine.Position(0, 100, 0),
-                new MovementEngine.Position(0, 90, 0), 100_000_000L, normal, settings);
+    void knockbackImpulseIsUsedAsStartingVelocityRatherThanExtraSpeedAllowance() {
+        var knocked = new MovementEngine.MotionState(0.42, 0.0, 0.0, false);
+        var result = evaluate(new MovementEngine.Position(0, 64, 0),
+                new MovementEngine.Position(0.382, 64, 0), knocked,
+                MovementEngine.Input.unknown(), NORMAL, 50_000_000L);
         assertFalse(result.suspicious());
     }
 
     @Test
-    void speedPotionIncreasesHorizontalAllowance() {
-        var noPotion = MovementEngine.evaluate(new MovementEngine.Position(0, 64, 0),
-                new MovementEngine.Position(0.72, 64, 0), 50_000_000L, normal, settings);
-        var speedTwo = MovementEngine.evaluate(new MovementEngine.Position(0, 64, 0),
-                new MovementEngine.Position(0.72, 64, 0), 50_000_000L,
-                new MovementEngine.Context(false, 1, -1, 0, 0, 0), settings);
-        assertTrue(noPotion.suspicious());
-        assertFalse(speedTwo.suspicious());
-    }
-
-    @Test
-    void exemptMovementDoesNotFlag() {
+    void collisionResolverClipsMovementAgainstWall() {
+        MovementEngine.CollisionResolver wall = (position, desired, onGround, stepHeight) ->
+                new MovementEngine.CollisionResult(
+                        new MovementEngine.Motion(0.0, desired.y(), desired.z()),
+                        desired.x() != 0.0, false, false, onGround);
+        var input = new MovementEngine.Input(true, false, false, false,
+                false, false, false, true);
         var result = MovementEngine.evaluate(new MovementEngine.Position(0, 64, 0),
-                new MovementEngine.Position(100, 100, 100), 50_000_000L,
-                new MovementEngine.Context(true, -1, -1, 0, 0, 0), settings);
+                new MovementEngine.Position(0, 64, 0), MovementEngine.MotionState.initial(),
+                50_000_000L, input, NORMAL, SETTINGS, wall);
         assertFalse(result.suspicious());
+        assertEquals(0.0, result.nextMotion().velocityX(), 1.0e-9);
     }
 
     @Test
-    void toleranceScalesWithPacketIntervalRatherThanPacketCount() {
-        var slowerPacketRate = MovementEngine.evaluate(new MovementEngine.Position(0, 64, 0),
-                new MovementEngine.Position(0.65, 64, 0), 50_000_000L, normal, settings);
-        var fasterPacketRate = MovementEngine.evaluate(new MovementEngine.Position(0, 64, 0),
-                new MovementEngine.Position(0.13, 64, 0), 10_000_000L, normal, settings);
-        assertFalse(slowerPacketRate.suspicious());
-        assertFalse(fasterPacketRate.suspicious());
-
-        var tooFastAt20Hz = MovementEngine.evaluate(new MovementEngine.Position(0, 64, 0),
-                new MovementEngine.Position(0.70, 64, 0), 50_000_000L, normal, settings);
-        var tooFastAt100Hz = MovementEngine.evaluate(new MovementEngine.Position(0, 64, 0),
-                new MovementEngine.Position(0.14, 64, 0), 10_000_000L, normal, settings);
-        assertTrue(tooFastAt20Hz.suspicious());
-        assertTrue(tooFastAt100Hz.suspicious());
-    }
-
-    @Test
-    void serverVelocityImpulseAddsTemporaryHorizontalAllowance() {
-        var withoutImpulse = MovementEngine.evaluate(new MovementEngine.Position(0, 64, 0),
-                new MovementEngine.Position(0.85, 64, 0), 50_000_000L, normal, settings);
-        var withImpulse = MovementEngine.evaluate(new MovementEngine.Position(0, 64, 0),
-                new MovementEngine.Position(0.85, 64, 0), 50_000_000L,
-                new MovementEngine.Context(false, -1, -1, 0.20, 0, 0), settings);
-        assertTrue(withoutImpulse.suspicious());
-        assertFalse(withImpulse.suspicious());
-    }
-
-    @Test
-    void velocityImpulseDoesNotPenalizeAPlayerBlockedFromMoving() {
-        var result = MovementEngine.evaluate(new MovementEngine.Position(0, 64, 0),
-                new MovementEngine.Position(0, 64, 0), 50_000_000L,
-                new MovementEngine.Context(false, -1, -1, 0.80, 0.80, 0), settings);
-        assertFalse(result.suspicious());
-    }
-
-    @Test
-    void velocityImpulseDoesNotExcuseMovementAtRightAnglesToIt() {
-        var result = MovementEngine.evaluate(new MovementEngine.Position(0, 64, 0),
-                new MovementEngine.Position(0, 64, 0.85), 50_000_000L,
-                new MovementEngine.Context(false, -1, -1, 0.20, 0, 0), settings);
-        assertTrue(result.suspicious());
-        assertEquals("horizontal", result.check());
-    }
-
-    @Test
-    void downwardImpulseDoesNotPenalizePlayerWhoDoesNotMoveUpward() {
-        var result = MovementEngine.evaluate(new MovementEngine.Position(0, 64, 0),
-                new MovementEngine.Position(0, 64, 0), 50_000_000L,
-                new MovementEngine.Context(false, -1, -1, 0, -0.80, 0), settings);
-        assertFalse(result.suspicious());
-    }
-
-    @Test
-    void upwardVelocityImpulseIsAccountedForInItsActualDirection() {
-        var withoutImpulse = MovementEngine.evaluate(new MovementEngine.Position(0, 64, 0),
-                new MovementEngine.Position(0, 64.85, 0), 50_000_000L, normal, settings);
-        var withUpwardImpulse = MovementEngine.evaluate(new MovementEngine.Position(0, 64, 0),
-                new MovementEngine.Position(0, 64.85, 0), 50_000_000L,
-                new MovementEngine.Context(false, -1, -1, 0, 0.20, 0), settings);
-        assertTrue(withoutImpulse.suspicious());
-        assertFalse(withUpwardImpulse.suspicious());
-    }
-
-    @Test
-    void elapsedTimeIsCappedAfterLongPacketGap() {
-        var result = MovementEngine.evaluate(new MovementEngine.Position(0, 64, 0),
-                new MovementEngine.Position(20, 64, 0), 10_000_000_000L, normal, settings);
+    void packetTimingIsCappedAndToleranceDoesNotGrowWithoutBound() {
+        var result = evaluate(new MovementEngine.Position(0, 64, 0),
+                new MovementEngine.Position(20, 64, 0), MovementEngine.MotionState.initial(),
+                MovementEngine.Input.unknown(), NORMAL, 10_000_000_000L);
         assertTrue(result.suspicious());
         assertEquals(0.75, result.elapsedSeconds(), 0.0001);
+        assertTrue(result.allowed() < 0.3);
     }
 
     @Test
-    void invalidVelocityStateIsRejected() {
-        var result = MovementEngine.evaluate(new MovementEngine.Position(0, 64, 0),
-                new MovementEngine.Position(0.1, 64, 0), 50_000_000L,
-                new MovementEngine.Context(false, -1, -1, Double.NaN, 0, 0), settings);
+    void nonFiniteAndInvalidStateIsRejected() {
+        var result = evaluate(new MovementEngine.Position(0, 64, 0),
+                new MovementEngine.Position(Double.NaN, 64, 0), MovementEngine.MotionState.initial(),
+                MovementEngine.Input.unknown(), NORMAL, 50_000_000L);
         assertTrue(result.suspicious());
-        assertEquals("non-finite velocity state", result.check());
-    }
-
-    @Test
-    void nonFiniteCoordinatesAreRejected() {
-        var result = MovementEngine.evaluate(new MovementEngine.Position(0, 64, 0),
-                new MovementEngine.Position(Double.NaN, 64, 0), 50_000_000L, normal, settings);
-        assertTrue(result.suspicious());
+        assertEquals("non-finite coordinates", result.check());
     }
 }

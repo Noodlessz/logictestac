@@ -1,123 +1,343 @@
 package dev.logicguard.movement;
 
+import java.util.ArrayList;
+import java.util.List;
+
 /**
- * A conservative kinematic prediction envelope. This is intentionally not presented as a
- * byte-for-byte reproduction of the vanilla client collision solver.
+ * A version-pinned walking predictor for the Minecraft 1.21.11 movement path.
  *
- * The check compares a reported movement step against a generous physical envelope, including
- * potion modifiers and server-applied velocity. Downward movement is not speed-capped because
- * legitimate free-fall can approach Minecraft's terminal velocity.
+ * The engine reconstructs likely directional inputs, applies ground/air acceleration, sprint
+ * and jump impulses, integrates gravity and drag, then compares the observed packet position
+ * against collision-resolved candidate paths. World collision is supplied by the Paper adapter.
+ *
+ * This deliberately covers ordinary land movement only. Fluids, vehicles, elytra, climbing,
+ * riptide, levitation and other special movement modes are filtered by the caller.
  */
 public final class MovementEngine {
-    private MovementEngine() { }
+    private static final long CLIENT_TICK_NANOS = 50_000_000L;
+    private static final double INPUT_SCALE = 0.98;
+    private static final double SPRINT_JUMP_BOOST = 0.2;
+    private static final double AIR_SPRINT_ACCELERATION = 0.026;
+    private static final double AIR_WALK_ACCELERATION = 0.02;
+    private static final double GROUND_FRICTION_ACCELERATION = 0.21600002;
 
-    public static Verdict evaluate(Position previous, Position current, long elapsedNanos,
-                                   Context context, Settings settings) {
-        if (previous == null || current == null || context == null || settings == null) {
+    private MovementEngine() {
+    }
+
+    public static Verdict evaluate(Position previous, Position observed, MotionState previousMotion,
+                                   long elapsedNanos, Input input, Context context, Settings settings,
+                                   CollisionResolver collisionResolver) {
+        if (previous == null || observed == null || previousMotion == null || context == null
+                || settings == null) {
             return Verdict.invalid("missing movement state");
         }
-        if (!previous.isFinite() || !current.isFinite()) {
+        if (!previous.isFinite() || !observed.isFinite()) {
             return Verdict.invalid("non-finite coordinates");
         }
+        if (!previousMotion.isFinite()) {
+            return Verdict.invalid("non-finite predicted velocity");
+        }
+        if (!context.isFinite()) {
+            return Verdict.invalid("non-finite movement context");
+        }
         if (context.exempt()) {
-            return Verdict.accept("movement state exempt");
-        }
-        if (!Double.isFinite(context.velocityX()) || !Double.isFinite(context.velocityY())
-                || !Double.isFinite(context.velocityZ())) {
-            return Verdict.invalid("non-finite velocity state");
+            return Verdict.accept("movement state exempt", previousMotion, 0.0, 0.0);
         }
 
-        double rawSeconds = Math.max(0.0, elapsedNanos / 1_000_000_000.0);
-        // Scale all allowances with actual packet time. A fixed per-packet buffer would
-        // accidentally reward clients that send packets more frequently than 20 Hz.
-        double seconds = Math.max(0.001, Math.min(settings.maxPacketGapSeconds(), rawSeconds));
-        double tickCount = seconds * 20.0;
+        long cappedNanos = Math.min(Math.max(0L, elapsedNanos),
+                (long) (settings.maxPacketGapSeconds() * 1_000_000_000.0));
+        int ticks = (int) Math.round(cappedNanos / (double) CLIENT_TICK_NANOS);
+        ticks = Math.max(1, Math.min(settings.maxPredictionTicks(), ticks));
 
-        double dx = current.x() - previous.x();
-        double dy = current.y() - previous.y();
-        double dz = current.z() - previous.z();
-        double horizontalDistance = Math.hypot(dx, dz);
+        double timingErrorTicks = Math.abs(cappedNanos - ticks * (double) CLIENT_TICK_NANOS)
+                / CLIENT_TICK_NANOS;
+        double tolerance = settings.positionTolerance()
+                + Math.min(0.08, timingErrorTicks * 0.025)
+                + Math.min(0.06, Math.max(0, ticks - 1) * 0.01);
 
-        int speedAmplifier = Math.min(10, Math.max(-1, context.speedAmplifier()));
-        double speedMultiplier = speedAmplifier < 0 ? 1.0 : 1.0 + (0.20 * (speedAmplifier + 1));
-        double horizontalLimit = settings.maxHorizontalSpeed() * speedMultiplier;
-        double horizontalAllowance = horizontalLimit * seconds
-                + settings.horizontalBuffer() * tickCount;
-        // PlayerVelocityEvent values are per-tick velocity components. Compensate in the
-        // impulse direction instead of adding a directionless scalar budget that could excuse
-        // sideways movement during knockback.
-        double impulseMagnitude = Math.hypot(context.velocityX(), context.velocityZ());
-        double residualHorizontalDistance = horizontalDistance;
-        if (impulseMagnitude > 1.0e-9) {
-            double impulseUnitX = context.velocityX() / impulseMagnitude;
-            double impulseUnitZ = context.velocityZ() / impulseMagnitude;
-            double movementAlongImpulse = dx * impulseUnitX + dz * impulseUnitZ;
-            double movementPerpendicular = -dx * impulseUnitZ + dz * impulseUnitX;
-            double expectedImpulseDistance = impulseMagnitude * tickCount * settings.velocityMultiplier();
-            // Only subtract a server impulse when the player's displacement actually follows it.
-            // Being blocked by a wall or choosing not to move must not create a violation.
-            double residualAlongImpulse = movementAlongImpulse > 0.0
-                    ? Math.max(0.0, movementAlongImpulse - expectedImpulseDistance)
-                    : movementAlongImpulse;
-            residualHorizontalDistance = Math.hypot(residualAlongImpulse, movementPerpendicular);
+        List<CandidateInput> candidates = candidateInputs(input, context, previousMotion);
+        if (candidates.isEmpty()) {
+            candidates = List.of(new CandidateInput(0, 0, false,
+                    context.sprinting(), context.sneaking()));
         }
 
-        if (residualHorizontalDistance > horizontalAllowance) {
-            return new Verdict(true, "horizontal", residualHorizontalDistance, horizontalAllowance, seconds);
+        Prediction best = null;
+        double bestOffsetSquared = Double.POSITIVE_INFINITY;
+        for (CandidateInput candidate : candidates) {
+            Prediction prediction = simulate(previous, previousMotion, candidate, ticks,
+                    context, settings, collisionResolver);
+            if (!prediction.motion().isFinite()) {
+                continue;
+            }
+            double offsetSquared = prediction.position().distanceSquared(observed);
+            if (offsetSquared < bestOffsetSquared) {
+                bestOffsetSquared = offsetSquared;
+                best = prediction;
+            }
         }
 
-        // Jump boost is modelled as extra upward headroom. The fixed buffer covers ordinary jump
-        // impulses and small differences between server/client tick scheduling.
-        int jumpAmplifier = Math.min(10, Math.max(-1, context.jumpAmplifier()));
-        double jumpBoostAllowance = jumpAmplifier < 0 ? 0.0 : 1.5 * (jumpAmplifier + 1);
-        double expectedImpulseY = context.velocityY() * tickCount * settings.velocityMultiplier();
-        double residualVerticalMovement = dy;
-        if (dy > 0.0) {
-            residualVerticalMovement = expectedImpulseY > 0.0
-                    ? Math.max(0.0, dy - expectedImpulseY)
-                    : dy - expectedImpulseY;
-        }
-        double verticalAllowance = (settings.maxUpwardSpeed() + jumpBoostAllowance) * seconds
-                + settings.verticalBuffer() * tickCount;
-
-        if (residualVerticalMovement > verticalAllowance) {
-            return new Verdict(true, "vertical-up", residualVerticalMovement, verticalAllowance, seconds);
+        if (best == null) {
+            return Verdict.invalid("no valid movement prediction candidates");
         }
 
-        return Verdict.accept("within movement envelope");
+        double offset = Math.sqrt(bestOffsetSquared);
+        if (offset > tolerance) {
+            double errorX = Math.abs(observed.x() - best.position().x());
+            double errorY = Math.abs(observed.y() - best.position().y());
+            double errorZ = Math.abs(observed.z() - best.position().z());
+            String check = errorY > Math.max(errorX, errorZ) ? "vertical"
+                    : errorX >= errorZ ? "horizontal-x" : "horizontal-z";
+            return new Verdict(true, check, offset, tolerance,
+                    cappedNanos / 1_000_000_000.0, best.motion());
+        }
+
+        return Verdict.accept("predicted movement", best.motion(), offset, tolerance,
+                cappedNanos / 1_000_000_000.0);
+    }
+
+    private static List<CandidateInput> candidateInputs(Input input, Context context,
+                                                          MotionState motion) {
+        List<CandidateInput> candidates = new ArrayList<>(18);
+        if (input != null && input.known()) {
+            boolean sprinting = input.sprint() || context.sprinting();
+            int forward = (input.forward() ? 1 : 0) - (input.backward() ? 1 : 0);
+            int sideways = (input.left() ? 1 : 0) - (input.right() ? 1 : 0);
+            if (sprinting && forward < 0) {
+                forward = 0;
+            }
+            candidates.add(new CandidateInput(sideways, forward, input.jump(),
+                    sprinting, input.sneak() || context.sneaking()));
+            return candidates;
+        }
+
+        boolean sprinting = context.sprinting();
+        boolean sneaking = context.sneaking();
+        for (int sideways = -1; sideways <= 1; sideways++) {
+            for (int forward = -1; forward <= 1; forward++) {
+                if (sprinting && forward < 0) {
+                    continue;
+                }
+                candidates.add(new CandidateInput(sideways, forward, false, sprinting, sneaking));
+                if (motion.onGround()) {
+                    candidates.add(new CandidateInput(sideways, forward, true, sprinting, sneaking));
+                }
+            }
+        }
+        return candidates;
+    }
+
+    private static Prediction simulate(Position start, MotionState initialMotion,
+                                       CandidateInput input, int ticks, Context context,
+                                       Settings settings, CollisionResolver resolver) {
+        Position position = start;
+        double velocityX = initialMotion.velocityX();
+        double velocityY = initialMotion.velocityY();
+        double velocityZ = initialMotion.velocityZ();
+        boolean onGround = initialMotion.onGround();
+
+        for (int tick = 0; tick < ticks; tick++) {
+            boolean jumped = input.jump() && onGround;
+            if (jumped) {
+                double jumpVelocity = context.jumpStrength();
+                if (context.jumpBoostAmplifier() >= 0) {
+                    jumpVelocity += 0.1 * (Math.min(10, context.jumpBoostAmplifier()) + 1);
+                }
+                velocityY = Math.max(jumpVelocity, velocityY);
+                if (input.sprinting()) {
+                    double radians = Math.toRadians(context.yaw());
+                    velocityX += -Math.sin(radians) * SPRINT_JUMP_BOOST;
+                    velocityZ += Math.cos(radians) * SPRINT_JUMP_BOOST;
+                }
+                onGround = false;
+            }
+
+            double speedEffect = context.speedAmplifier() < 0 ? 1.0
+                    : 1.0 + 0.20 * (Math.min(10, context.speedAmplifier()) + 1);
+            double acceleration;
+            if (onGround) {
+                double friction = Math.max(0.05, context.groundFriction());
+                acceleration = context.movementSpeed() * speedEffect
+                        * (input.sprinting() ? 1.3 : 1.0)
+                        * (GROUND_FRICTION_ACCELERATION / (friction * friction * friction));
+            } else {
+                acceleration = (input.sprinting() ? AIR_SPRINT_ACCELERATION : AIR_WALK_ACCELERATION)
+                        * speedEffect;
+            }
+
+            double[] localInput = transformInput(input.sideways(), input.forward(),
+                    input.sneaking() ? context.sneakingSpeedMultiplier() : 1.0);
+            double radians = Math.toRadians(context.yaw());
+            double sin = Math.sin(radians);
+            double cos = Math.cos(radians);
+            double accelerationX = (localInput[0] * cos - localInput[1] * sin) * acceleration;
+            double accelerationZ = (localInput[1] * cos + localInput[0] * sin) * acceleration;
+            velocityX += accelerationX;
+            velocityZ += accelerationZ;
+
+            Motion desired = new Motion(velocityX, onGround && !jumped ? 0.0 : velocityY,
+                    velocityZ);
+            CollisionResult collision = resolver == null
+                    ? CollisionResult.unobstructed(desired, onGround && desired.y() <= 0.0)
+                    : resolver.resolve(position, desired, onGround, settings.stepHeight());
+            if (collision == null || collision.movement() == null || !collision.movement().isFinite()) {
+                return new Prediction(position, MotionState.invalid());
+            }
+
+            Motion moved = collision.movement();
+            position = new Position(position.x() + moved.x(), position.y() + moved.y(),
+                    position.z() + moved.z());
+
+            if (collision.xCollided()) {
+                velocityX = 0.0;
+            }
+            if (collision.zCollided()) {
+                velocityZ = 0.0;
+            }
+            onGround = collision.onGround();
+            if (collision.yCollided() || onGround) {
+                velocityY = 0.0;
+            } else if (context.hasGravity()) {
+                velocityY = (velocityY - context.gravity()) * context.airDrag();
+            } else {
+                velocityY *= context.airDrag();
+            }
+
+            double horizontalDrag = onGround
+                    ? context.groundFriction() * 0.91
+                    : 0.91;
+            velocityX *= horizontalDrag;
+            velocityZ *= horizontalDrag;
+            velocityX *= context.blockSpeedFactor();
+            velocityZ *= context.blockSpeedFactor();
+        }
+
+        return new Prediction(position, new MotionState(velocityX, velocityY, velocityZ, onGround));
+    }
+
+    /**
+     * Minecraft 1.21.5+ input shaping used by 1.21.11: normalized directional input is scaled,
+     * then projected to the unit-square limit.
+     */
+    private static double[] transformInput(double sideways, double forward, double sneakMultiplier) {
+        double length = Math.hypot(sideways, forward);
+        if (length == 0.0) {
+            return new double[]{0.0, 0.0};
+        }
+
+        double normalizedSideways = sideways / length;
+        double normalizedForward = forward / length;
+        double minorAxis = Math.min(Math.abs(normalizedSideways), Math.abs(normalizedForward));
+        double majorAxis = Math.max(Math.abs(normalizedSideways), Math.abs(normalizedForward));
+        double squareDistance = Math.sqrt(1.0 + square(minorAxis / majorAxis));
+        double scaledLength = Math.min(INPUT_SCALE * squareDistance, 1.0);
+        return new double[]{normalizedSideways * scaledLength * sneakMultiplier,
+                normalizedForward * scaledLength * sneakMultiplier};
+    }
+
+    private static double square(double value) {
+        return value * value;
     }
 
     public record Position(double x, double y, double z) {
         public boolean isFinite() {
             return Double.isFinite(x) && Double.isFinite(y) && Double.isFinite(z);
         }
+
+        public double distanceSquared(Position other) {
+            double dx = x - other.x;
+            double dy = y - other.y;
+            double dz = z - other.z;
+            return dx * dx + dy * dy + dz * dz;
+        }
     }
 
-    public record Context(boolean exempt, int speedAmplifier, int jumpAmplifier,
-                          double velocityX, double velocityY, double velocityZ) { }
+    public record Motion(double x, double y, double z) {
+        public boolean isFinite() {
+            return Double.isFinite(x) && Double.isFinite(y) && Double.isFinite(z);
+        }
+    }
 
-    public record Settings(double maxHorizontalSpeed, double maxUpwardSpeed,
-                           double horizontalBuffer, double verticalBuffer,
-                           double velocityMultiplier, double maxPacketGapSeconds) {
+    public record MotionState(double velocityX, double velocityY, double velocityZ, boolean onGround) {
+        public static MotionState initial() {
+            return new MotionState(0.0, 0.0, 0.0, true);
+        }
+
+        static MotionState invalid() {
+            return new MotionState(Double.NaN, Double.NaN, Double.NaN, false);
+        }
+
+        public boolean isFinite() {
+            return Double.isFinite(velocityX) && Double.isFinite(velocityY)
+                    && Double.isFinite(velocityZ);
+        }
+    }
+
+    public record Input(boolean forward, boolean backward, boolean left, boolean right,
+                        boolean jump, boolean sneak, boolean sprint, boolean known) {
+        public static Input unknown() {
+            return new Input(false, false, false, false, false, false, false, false);
+        }
+    }
+
+    public record Context(boolean exempt, double movementSpeed, double gravity, double jumpStrength,
+                          double groundFriction, double airDrag, double sneakingSpeedMultiplier,
+                          double blockSpeedFactor, int speedAmplifier, int jumpBoostAmplifier,
+                          double yaw, boolean sprinting, boolean sneaking, boolean hasGravity) {
+        boolean isFinite() {
+            return Double.isFinite(movementSpeed) && Double.isFinite(gravity)
+                    && Double.isFinite(jumpStrength) && Double.isFinite(groundFriction)
+                    && Double.isFinite(airDrag) && Double.isFinite(sneakingSpeedMultiplier)
+                    && Double.isFinite(blockSpeedFactor) && Double.isFinite(yaw)
+                    && movementSpeed >= 0.0 && gravity >= 0.0 && jumpStrength >= 0.0
+                    && groundFriction > 0.0 && airDrag >= 0.0
+                    && sneakingSpeedMultiplier >= 0.0 && blockSpeedFactor >= 0.0;
+        }
+    }
+
+    public record Settings(double positionTolerance, double maxPacketGapSeconds,
+                           int maxPredictionTicks, double stepHeight) {
         public Settings {
-            if (!Double.isFinite(maxHorizontalSpeed) || !Double.isFinite(maxUpwardSpeed)
-                    || !Double.isFinite(horizontalBuffer) || !Double.isFinite(verticalBuffer)
-                    || !Double.isFinite(velocityMultiplier) || !Double.isFinite(maxPacketGapSeconds)
-                    || !(maxHorizontalSpeed > 0) || !(maxUpwardSpeed > 0)
-                    || horizontalBuffer < 0 || verticalBuffer < 0
-                    || velocityMultiplier < 0 || !(maxPacketGapSeconds > 0)) {
-                throw new IllegalArgumentException("Invalid movement engine settings");
+            if (!Double.isFinite(positionTolerance) || !Double.isFinite(maxPacketGapSeconds)
+                    || !Double.isFinite(stepHeight) || positionTolerance < 0.0
+                    || !(maxPacketGapSeconds > 0.0) || maxPredictionTicks < 1
+                    || !(stepHeight >= 0.0)) {
+                throw new IllegalArgumentException("Invalid movement predictor settings");
             }
         }
     }
 
-    public record Verdict(boolean suspicious, String check, double observed,
-                          double allowed, double elapsedSeconds) {
-        static Verdict accept(String reason) {
-            return new Verdict(false, reason, 0, 0, 0);
+    public record CollisionResult(Motion movement, boolean xCollided, boolean yCollided,
+                                  boolean zCollided, boolean onGround) {
+        public static CollisionResult unobstructed(Motion movement, boolean onGround) {
+            return new CollisionResult(movement, false, false, false, onGround);
         }
+    }
+
+    @FunctionalInterface
+    public interface CollisionResolver {
+        CollisionResult resolve(Position position, Motion desired, boolean onGround, double stepHeight);
+    }
+
+    public record Verdict(boolean suspicious, String check, double observed, double allowed,
+                          double elapsedSeconds, MotionState nextMotion) {
+        static Verdict accept(String reason, MotionState nextMotion, double observed, double allowed) {
+            return new Verdict(false, reason, observed, allowed, 0.0, nextMotion);
+        }
+
+        static Verdict accept(String reason, MotionState nextMotion, double observed,
+                              double allowed, double elapsedSeconds) {
+            return new Verdict(false, reason, observed, allowed, elapsedSeconds, nextMotion);
+        }
+
         static Verdict invalid(String reason) {
-            return new Verdict(true, reason, Double.POSITIVE_INFINITY, 0, 0);
+            return new Verdict(true, reason, Double.POSITIVE_INFINITY, 0.0, 0.0, MotionState.invalid());
         }
+    }
+
+    private record CandidateInput(double sideways, double forward, boolean jump,
+                                  boolean sprinting, boolean sneaking) {
+    }
+
+    private record Prediction(Position position, MotionState motion) {
     }
 }
