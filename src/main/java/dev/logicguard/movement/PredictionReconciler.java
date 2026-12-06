@@ -95,6 +95,65 @@ public final class PredictionReconciler {
                 : bestRejected;
     }
 
+    /**
+     * Reconciles every accepted branch returned for each previous motion hypothesis. The
+     * closest compatible branches are retained, up to the configured global hypothesis bound.
+     */
+    public synchronized MovementEngine.Verdict reconcileAll(
+            MovementEngine.Position previous,
+            MovementEngine.Position observed,
+            long elapsedNanos,
+            MovementEngine.Input input,
+            MovementEngine.Context context,
+            MovementEngine.Settings settings,
+            MovementEngine.CollisionResolver collisionResolver,
+            Function<MovementEngine.MotionState, List<MovementEngine.Verdict>> evaluator) {
+
+        if (hypotheses.isEmpty()) {
+            hypotheses.add(MovementEngine.MotionState.initial());
+        }
+        List<MovementEngine.Verdict> accepted = new ArrayList<>();
+        MovementEngine.Verdict bestRejected = null;
+
+        for (MovementEngine.MotionState state : hypotheses) {
+            List<MovementEngine.Verdict> verdicts = evaluator.apply(state);
+            if (verdicts == null) {
+                continue;
+            }
+            for (MovementEngine.Verdict verdict : verdicts) {
+                if (verdict == null) {
+                    continue;
+                }
+                MovementEngine.MotionState next = verdict.nextMotion();
+                if (!verdict.suspicious() && next != null && next.isFinite()) {
+                    accepted.add(verdict);
+                } else if (bestRejected == null || verdict.observed() < bestRejected.observed()) {
+                    bestRejected = verdict;
+                }
+            }
+        }
+
+        if (accepted.isEmpty()) {
+            return bestRejected == null
+                    ? MovementEngine.Verdict.invalid("no prediction hypotheses available")
+                    : bestRejected;
+        }
+
+        accepted.sort(Comparator.comparingDouble(MovementEngine.Verdict::observed));
+        List<MovementEngine.MotionState> survivors = new ArrayList<>(maximumHypotheses);
+        for (MovementEngine.Verdict verdict : accepted) {
+            MovementEngine.MotionState next = verdict.nextMotion();
+            if (!containsEquivalent(survivors, next)) {
+                survivors.add(next);
+                if (survivors.size() >= maximumHypotheses) {
+                    break;
+                }
+            }
+        }
+        hypotheses = survivors;
+        return accepted.get(0);
+    }
+
     private void trim() {
         if (hypotheses.size() <= maximumHypotheses) return;
         hypotheses.sort(Comparator.comparingDouble(s -> horizontalSpeedSquared(s)

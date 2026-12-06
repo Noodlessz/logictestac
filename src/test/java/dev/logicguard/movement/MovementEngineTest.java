@@ -112,6 +112,31 @@ class MovementEngineTest {
     }
 
     @Test
+    void inputMayChangeBetweenReconstructedTicks() {
+        var strictSettings = new MovementEngine.Settings(0.003, 0.75, 15, 0.0);
+        var result = MovementEngine.evaluateAll(
+                new MovementEngine.Position(0, 64, 0),
+                new MovementEngine.Position(0, 64, 0.151508),
+                MovementEngine.MotionState.initial(), 100_000_000L,
+                MovementEngine.Input.unknown(), NORMAL, strictSettings, null);
+
+        assertTrue(result.stream().anyMatch(verdict -> !verdict.suspicious()
+                && verdict.nextMotion().velocityZ() > 0.02
+                && verdict.nextMotion().velocityZ() < 0.04),
+                "forward on one tick followed by neutral input on the next must survive");
+    }
+
+    @Test
+    void evaluateReturnsTheBestResultFromTheBranchSet() {
+        var result = evaluate(new MovementEngine.Position(0, 64, 0),
+                new MovementEngine.Position(0, 64, 0.098),
+                MovementEngine.MotionState.initial(), MovementEngine.Input.unknown(),
+                NORMAL, 50_000_000L);
+        assertFalse(result.suspicious());
+        assertEquals("predicted movement", result.check());
+    }
+
+    @Test
     void packetTimingIsCappedAndToleranceDoesNotGrowWithoutBound() {
         var result = evaluate(new MovementEngine.Position(0, 64, 0),
                 new MovementEngine.Position(20, 64, 0), MovementEngine.MotionState.initial(),

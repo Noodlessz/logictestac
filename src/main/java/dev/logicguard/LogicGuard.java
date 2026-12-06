@@ -236,9 +236,9 @@ public final class LogicGuard extends JavaPlugin {
         MovementEngine.CollisionResolver resolver = collisionResolver(player, current);
         MovementEngine.Input input = data.movementInput(nowNanos);
         long elapsed = Math.max(0, nowNanos - data.lastPacketNanos());
-        MovementEngine.Verdict verdict = data.predictionReconciler().reconcile(
+        MovementEngine.Verdict verdict = data.predictionReconciler().reconcileAll(
                 previous, candidate, elapsed, input, context, settings, resolver,
-                state -> MovementEngine.evaluate(previous, candidate, state, elapsed, input,
+                state -> MovementEngine.evaluateAll(previous, candidate, state, elapsed, input,
                         context, settings, resolver));
 
         if (!verdict.suspicious() && getConfig().getBoolean("collision.endpoint-check-enabled", true)
