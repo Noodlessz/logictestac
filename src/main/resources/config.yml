@@ -1,22 +1,19 @@
-# LogicGuard 2.1.0 — Paper 1.21.11 / Java 21 / PacketEvents 2.14.0
+# LogicGuard 2.2.0 — Paper 1.21.11 / Java 21 / PacketEvents 2.14.0
 
 collision:
-  # Secondary endpoint-only check; does not attempt a full collision sweep.
+  # Secondary endpoint-only guard after the tick predictor's swept axis collision.
   endpoint-check-enabled: true
 
 movement:
   enabled: true
-  # Conservative speed envelope. Buffers are per tick and scale with elapsed packet time.
-  max-horizontal-speed: 8.5
-  max-upward-speed: 9.5
-  horizontal-buffer: 0.08
-  vertical-buffer: 0.10
-  # Server-applied impulses from PlayerVelocityEvent get a short, decaying allowance.
-  velocity-multiplier: 1.25
+  # Euclidean position error permitted after tick prediction and collision resolution.
+  prediction-tolerance: 0.10
+  # Packet gaps are bounded; each 50 ms interval advances one reconstructed client tick.
+  max-packet-gap-seconds: 0.75
+  max-prediction-ticks: 15
+  step-height: 0.6
   violations-before-setback: 3
   violation-decay-seconds: 4
-  # Packet gaps are capped to avoid huge allowances after long idle/network pauses.
-  max-packet-gap-seconds: 0.75
   setback-grace-ms: 500
   max-packets-processed-per-tick: 1024
 

@@ -61,7 +61,7 @@ public final class PlayerLifecycleListener implements Listener {
 
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
     public void onVelocity(PlayerVelocityEvent event) {
-        dataManager.get(event.getPlayer()).recordVelocityImpulse(event.getVelocity());
+        dataManager.get(event.getPlayer()).recordVelocityImpulse(event.getVelocity(), event.getPlayer().isOnGround());
     }
 
     @EventHandler(priority = EventPriority.MONITOR)

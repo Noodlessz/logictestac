@@ -16,6 +16,11 @@ import dev.logicguard.packet.TeleportPacketSendListener;
 import org.bukkit.Bukkit;
 import org.bukkit.GameMode;
 import org.bukkit.Location;
+import org.bukkit.Material;
+import org.bukkit.World;
+import org.bukkit.attribute.Attribute;
+import org.bukkit.attribute.AttributeInstance;
+import org.bukkit.block.BlockFace;
 import org.bukkit.entity.Player;
 import org.bukkit.event.player.PlayerTeleportEvent;
 import org.bukkit.potion.PotionEffect;
@@ -106,7 +111,9 @@ public final class LogicGuard extends JavaPlugin {
         return packetStates.computeIfAbsent(uuid, ignored -> new PacketInvariantState());
     }
 
-    public PacketChecksConfig packetChecksConfig() { return packetChecksConfig; }
+    public PacketChecksConfig packetChecksConfig() {
+        return packetChecksConfig;
+    }
 
     public TeleportAckTracker teleportAckState(UUID uuid) {
         return teleportAckStates.computeIfAbsent(uuid, ignored -> new TeleportAckTracker());
@@ -138,25 +145,41 @@ public final class LogicGuard extends JavaPlugin {
     }
 
     public void offerPacketObservation(PacketObservation observation) {
-        if (!observations.offer(observation)) droppedObservations.incrementAndGet();
+        if (!observations.offer(observation)) {
+            droppedObservations.incrementAndGet();
+        }
     }
 
-    public int dataSize() { return dataManager.size(); }
-    public int packetQueueSize() { return observations.size(); }
-    public long droppedObservations() { return droppedObservations.get(); }
+    public int dataSize() {
+        return dataManager.size();
+    }
+
+    public int packetQueueSize() {
+        return observations.size();
+    }
+
+    public long droppedObservations() {
+        return droppedObservations.get();
+    }
 
     private void processObservations() {
         int limit = Math.max(32, Math.min(8192,
                 getConfig().getInt("movement.max-packets-processed-per-tick", 1024)));
         for (int i = 0; i < limit; i++) {
             PacketObservation observation = observations.poll();
-            if (observation == null) return;
+            if (observation == null) {
+                return;
+            }
             Player player = Bukkit.getPlayer(observation.playerId());
-            if (player == null || !player.isOnline()) continue;
+            if (player == null || !player.isOnline()) {
+                continue;
+            }
             PlayerData data = dataManager.get(player);
 
             if (observation.type() == PacketObservation.Type.LOGIC_VIOLATION) {
                 report(player, data, observation.check(), observation.detail());
+            } else if (observation.type() == PacketObservation.Type.INPUT) {
+                data.recordMovementInput(observation.input(), observation.timestampNanos());
             } else {
                 processMovement(player, data, observation);
             }
@@ -164,19 +187,25 @@ public final class LogicGuard extends JavaPlugin {
     }
 
     private void processMovement(Player player, PlayerData data, PacketObservation observation) {
-        if (!getConfig().getBoolean("movement.enabled", true)) return;
+        if (!getConfig().getBoolean("movement.enabled", true)) {
+            return;
+        }
         long nowNanos = observation.timestampNanos();
         MovementEngine.Position candidate = new MovementEngine.Position(
                 observation.x(), observation.y(), observation.z());
         // Ignore queued packets that predate a teleport/respawn reset.
-        if (nowNanos <= data.lastPacketNanos()) return;
+        if (nowNanos <= data.lastPacketNanos()) {
+            return;
+        }
         if (data.inGrace(nowNanos)) {
             data.observeDuringGrace(candidate, nowNanos);
             return;
         }
 
         Location current = player.getLocation();
-        if (current.getWorld() == null) return;
+        if (current.getWorld() == null) {
+            return;
+        }
         MovementEngine.Position previous = data.lastPacketPosition();
         if (previous == null || !candidate.isFinite()) {
             data.reset(current, 500);
@@ -189,6 +218,7 @@ public final class LogicGuard extends JavaPlugin {
                     observation.z(), observation.hasRotation() ? observation.yaw() : current.getYaw(),
                     observation.hasRotation() ? observation.pitch() : current.getPitch());
             data.accept(candidate, nowNanos, exemptPosition);
+            data.setMotionState(MovementEngine.MotionState.initial());
             data.clearMovementViolations();
             return;
         }
@@ -197,22 +227,25 @@ public final class LogicGuard extends JavaPlugin {
         PotionEffect jump = player.getPotionEffect(PotionEffectType.JUMP_BOOST);
         int speedAmp = speed == null ? -1 : speed.getAmplifier();
         int jumpAmp = jump == null ? -1 : jump.getAmplifier();
+        double yaw = observation.hasRotation() ? observation.yaw() : current.getYaw();
+        MovementEngine.Context context = movementContext(player, yaw, speedAmp, jumpAmp);
         MovementEngine.Settings settings = movementSettings();
-        MovementEngine.Context impulseContext = new MovementEngine.Context(false, speedAmp, jumpAmp,
-                data.impulseX(nowNanos), data.impulseY(nowNanos), data.impulseZ(nowNanos));
-        MovementEngine.Verdict verdict = MovementEngine.evaluate(previous, candidate,
-                Math.max(0, nowNanos - data.lastPacketNanos()), impulseContext, settings);
+        MovementEngine.Verdict verdict = MovementEngine.evaluate(previous, candidate, data.motionState(),
+                Math.max(0, nowNanos - data.lastPacketNanos()), data.movementInput(nowNanos),
+                context, settings, collisionResolver(player, current));
 
         if (!verdict.suspicious() && getConfig().getBoolean("collision.endpoint-check-enabled", true)
                 && endsInsideCollision(player, candidate)) {
             verdict = new MovementEngine.Verdict(true, "collision-endpoint", 1.0, 0.0,
-                    verdict.elapsedSeconds());
+                    verdict.elapsedSeconds(), verdict.nextMotion());
         }
 
         if (verdict.suspicious()) {
             long nowMillis = System.currentTimeMillis();
             long decayMillis = getConfig().getLong("movement.violation-decay-seconds", 4) * 1000L;
-            if (nowMillis - data.lastViolationMillis() > decayMillis) data.clearMovementViolations();
+            if (nowMillis - data.lastViolationMillis() > decayMillis) {
+                data.clearMovementViolations();
+            }
             data.addMovementViolation(nowMillis);
             notifyStaff(player, data, String.format(java.util.Locale.ROOT,
                     "movement %s %.3f > %.3f (VL %d)", verdict.check(), verdict.observed(),
@@ -229,47 +262,195 @@ public final class LogicGuard extends JavaPlugin {
                 observation.hasRotation() ? observation.yaw() : current.getYaw(),
                 observation.hasRotation() ? observation.pitch() : current.getPitch());
         data.accept(candidate, nowNanos, accepted);
-        if (data.movementViolations() > 0 &&
-                System.currentTimeMillis() - data.lastViolationMillis() > 1000L) {
+        data.setMotionState(verdict.nextMotion());
+        if (data.movementViolations() > 0
+                && System.currentTimeMillis() - data.lastViolationMillis() > 1000L) {
             data.decayMovementViolations();
         }
     }
 
+    private MovementEngine.Context movementContext(Player player, double yaw,
+                                                   int speedAmplifier, int jumpAmplifier) {
+        AttributeInstance movementAttribute = player.getAttribute(Attribute.MOVEMENT_SPEED);
+        double movementSpeed = movementAttribute == null
+                ? player.getWalkSpeed() / 2.0 : movementAttribute.getBaseValue();
+        double gravity = attributeValue(player, Attribute.GRAVITY, 0.08);
+        double jumpStrength = attributeValue(player, Attribute.JUMP_STRENGTH, 0.42);
+        return new MovementEngine.Context(false, movementSpeed, gravity, jumpStrength,
+                groundFriction(player), 0.91, 0.3, blockSpeedFactor(player),
+                speedAmplifier, jumpAmplifier, yaw, player.isSprinting(), player.isSneaking(),
+                player.hasGravity());
+    }
+
+    private double attributeValue(Player player, Attribute attribute, double fallback) {
+        AttributeInstance instance = player.getAttribute(attribute);
+        if (instance == null || !Double.isFinite(instance.getValue())) {
+            return fallback;
+        }
+        return instance.getValue();
+    }
+
+    private double groundFriction(Player player) {
+        Material below = player.getLocation().getBlock().getRelative(BlockFace.DOWN).getType();
+        return switch (below) {
+            case ICE, PACKED_ICE -> 0.98;
+            case BLUE_ICE -> 0.989;
+            case SLIME_BLOCK -> 0.8;
+            case HONEY_BLOCK -> 0.4;
+            default -> 0.6;
+        };
+    }
+
+    private double blockSpeedFactor(Player player) {
+        Material inside = player.getLocation().getBlock().getType();
+        return inside == Material.HONEY_BLOCK ? 0.4 : 1.0;
+    }
+
+    private MovementEngine.Settings movementSettings() {
+        return new MovementEngine.Settings(
+                finiteConfig("movement.prediction-tolerance", 0.10, 0.01, 0.5),
+                finiteConfig("movement.max-packet-gap-seconds", 0.75, 0.05, 2.0),
+                Math.max(1, Math.min(40, getConfig().getInt("movement.max-prediction-ticks", 15))),
+                finiteConfig("movement.step-height", 0.6, 0.0, 1.5));
+    }
+
+    private MovementEngine.CollisionResolver collisionResolver(Player player, Location anchor) {
+        BoundingBox referenceBox = player.getBoundingBox().clone();
+        World world = anchor.getWorld();
+        double anchorX = anchor.getX();
+        double anchorY = anchor.getY();
+        double anchorZ = anchor.getZ();
+        return (position, desired, onGround, stepHeight) -> {
+            BoundingBox startBox = referenceBox.clone().shift(
+                    position.x() - anchorX, position.y() - anchorY, position.z() - anchorZ);
+            MovementCollision direct = resolveAxes(world, startBox, desired);
+
+            boolean canStep = stepHeight > 0.0 && (onGround
+                    || direct.yCollided() && desired.y() < 0.0)
+                    && (direct.xCollided() || direct.zCollided());
+            if (!canStep) {
+                return direct.toResult(desired, onGround);
+            }
+
+            BoundingBox stepBox = startBox.clone();
+            AxisResolution up = clipAxis(world, stepBox, 1, stepHeight);
+            if (up.distance() <= 1.0e-5) {
+                return direct.toResult(desired, onGround);
+            }
+            AxisResolution stepX = clipAxis(world, stepBox, 0, desired.x());
+            AxisResolution stepZ = clipAxis(world, stepBox, 2, desired.z());
+            AxisResolution down = clipAxis(world, stepBox, 1, desired.y() - up.distance());
+            double steppedHorizontal = stepX.distance() * stepX.distance()
+                    + stepZ.distance() * stepZ.distance();
+            double directHorizontal = direct.x().distance() * direct.x().distance()
+                    + direct.z().distance() * direct.z().distance();
+            if (steppedHorizontal <= directHorizontal + 1.0e-6) {
+                return direct.toResult(desired, onGround);
+            }
+
+            double steppedY = up.distance() + down.distance();
+            boolean steppedOnGround = down.collided() && desired.y() - up.distance() < 0.0;
+            return new MovementEngine.CollisionResult(
+                    new MovementEngine.Motion(stepX.distance(), steppedY, stepZ.distance()),
+                    stepX.collided(), up.collided() || down.collided(), stepZ.collided(),
+                    steppedOnGround);
+        };
+    }
+
+    private MovementCollision resolveAxes(World world, BoundingBox startBox,
+                                           MovementEngine.Motion desired) {
+        BoundingBox box = startBox.clone();
+        AxisResolution y = clipAxis(world, box, 1, desired.y());
+        AxisResolution x = clipAxis(world, box, 0, desired.x());
+        AxisResolution z = clipAxis(world, box, 2, desired.z());
+        return new MovementCollision(x, y, z);
+    }
+
     /**
-     * Rejects a candidate whose player-sized bounding box ends inside a solid collision shape.
-     * This deliberately checks only the endpoint: a straight-line sweep creates false positives
-     * for legitimate step-up and axis-resolved movement. Full path collision belongs in the
-     * version-pinned movement simulator, not this conservative endpoint guard.
+     * Sweeps a player-sized box along one axis in short increments. On an unloaded chunk the
+     * path is treated as unknown and is not clipped; validation never loads chunks.
      */
-    private boolean endsInsideCollision(Player player, MovementEngine.Position candidate) {
-        Location actual = player.getLocation();
-        if (actual.getWorld() == null) return false;
-        BoundingBox box = player.getBoundingBox().clone()
-                .shift(candidate.x() - actual.getX(), candidate.y() - actual.getY(),
-                        candidate.z() - actual.getZ())
-                .expand(-0.002);
-        var world = actual.getWorld();
+    private AxisResolution clipAxis(World world, BoundingBox box, int axis, double requested) {
+        if (Math.abs(requested) < 1.0e-9) {
+            return new AxisResolution(0.0, false);
+        }
+        int samples = Math.max(1, (int) Math.ceil(Math.abs(requested) / 0.1));
+        double lastSafeFraction = 0.0;
+        for (int i = 1; i <= samples; i++) {
+            double fraction = i / (double) samples;
+            BoundingBox candidate = box.clone().shift(axisX(axis, requested * fraction),
+                    axisY(axis, requested * fraction), axisZ(axis, requested * fraction));
+            if (!chunksLoaded(world, candidate)) {
+                box.shift(axisX(axis, requested), axisY(axis, requested), axisZ(axis, requested));
+                return new AxisResolution(requested, false);
+            }
+            if (!world.hasCollisionsIn(candidate)) {
+                lastSafeFraction = fraction;
+                continue;
+            }
+
+            double low = lastSafeFraction;
+            double high = fraction;
+            for (int iteration = 0; iteration < 10; iteration++) {
+                double middle = (low + high) * 0.5;
+                BoundingBox probe = box.clone().shift(axisX(axis, requested * middle),
+                        axisY(axis, requested * middle), axisZ(axis, requested * middle));
+                if (!chunksLoaded(world, probe) || world.hasCollisionsIn(probe)) {
+                    high = middle;
+                } else {
+                    low = middle;
+                }
+            }
+            double allowed = requested * low;
+            box.shift(axisX(axis, allowed), axisY(axis, allowed), axisZ(axis, allowed));
+            return new AxisResolution(allowed, true);
+        }
+
+        box.shift(axisX(axis, requested), axisY(axis, requested), axisZ(axis, requested));
+        return new AxisResolution(requested, false);
+    }
+
+    private boolean chunksLoaded(World world, BoundingBox box) {
         int minChunkX = ((int) Math.floor(box.getMinX())) >> 4;
         int maxChunkX = ((int) Math.floor(box.getMaxX())) >> 4;
         int minChunkZ = ((int) Math.floor(box.getMinZ())) >> 4;
         int maxChunkZ = ((int) Math.floor(box.getMaxZ())) >> 4;
         for (int chunkX = minChunkX; chunkX <= maxChunkX; chunkX++) {
             for (int chunkZ = minChunkZ; chunkZ <= maxChunkZ; chunkZ++) {
-                // Never load chunks as a side effect of anti-cheat validation.
-                if (!world.isChunkLoaded(chunkX, chunkZ)) return false;
+                if (!world.isChunkLoaded(chunkX, chunkZ)) {
+                    return false;
+                }
             }
         }
-        return world.hasCollisionsIn(box);
+        return true;
     }
 
-    private MovementEngine.Settings movementSettings() {
-        return new MovementEngine.Settings(
-                finiteConfig("movement.max-horizontal-speed", 8.5, 1.0, 50.0),
-                finiteConfig("movement.max-upward-speed", 9.5, 1.0, 50.0),
-                finiteConfig("movement.horizontal-buffer", 0.08, 0.0, 5.0),
-                finiteConfig("movement.vertical-buffer", 0.10, 0.0, 5.0),
-                finiteConfig("movement.velocity-multiplier", 1.25, 0.0, 10.0),
-                finiteConfig("movement.max-packet-gap-seconds", 0.75, 0.05, 2.0));
+    private double axisX(int axis, double value) {
+        return axis == 0 ? value : 0.0;
+    }
+
+    private double axisY(int axis, double value) {
+        return axis == 1 ? value : 0.0;
+    }
+
+    private double axisZ(int axis, double value) {
+        return axis == 2 ? value : 0.0;
+    }
+
+    private boolean endsInsideCollision(Player player, MovementEngine.Position candidate) {
+        Location actual = player.getLocation();
+        if (actual.getWorld() == null) {
+            return false;
+        }
+        BoundingBox box = player.getBoundingBox().clone()
+                .shift(candidate.x() - actual.getX(), candidate.y() - actual.getY(),
+                        candidate.z() - actual.getZ())
+                .expand(-0.002);
+        World world = actual.getWorld();
+        if (!chunksLoaded(world, box)) {
+            return false;
+        }
+        return world.hasCollisionsIn(box);
     }
 
     private double finiteConfig(String path, double fallback, double min, double max) {
@@ -293,13 +474,11 @@ public final class LogicGuard extends JavaPlugin {
         if (player.isFlying() || player.isGliding() || player.isInsideVehicle()
                 || player.isSwimming() || player.isClimbing() || player.isInBubbleColumn()) return true;
         if (player.hasPotionEffect(PotionEffectType.LEVITATION)) return true;
-        // Fluids and riptide have movement rules that differ from ordinary walking physics.
         if (player.isInWater() || player.isInLava() || player.isRiptiding()) return true;
-        // Bounce blocks can add large server-authoritative vertical impulses.
-        var feetBlock = player.getLocation().getBlock();
-        if (feetBlock.getType() == org.bukkit.Material.SLIME_BLOCK) return true;
-        return feetBlock.getY() > player.getWorld().getMinHeight()
-                && feetBlock.getRelative(org.bukkit.block.BlockFace.DOWN).getType() == org.bukkit.Material.SLIME_BLOCK;
+        Material feet = player.getLocation().getBlock().getType();
+        if (feet == Material.SLIME_BLOCK) return true;
+        return feet == Material.AIR
+                && player.getLocation().getBlock().getRelative(BlockFace.DOWN).getType() == Material.SLIME_BLOCK;
     }
 
     private void setback(Player player, PlayerData data) {
@@ -337,5 +516,30 @@ public final class LogicGuard extends JavaPlugin {
             if (online.hasPermission(permission)) online.sendMessage(message);
         }
         getLogger().info(player.getName() + " " + detail);
+    }
+
+    private record AxisResolution(double distance, boolean collided) {
+    }
+
+    private record MovementCollision(AxisResolution x, AxisResolution y, AxisResolution z) {
+        boolean xCollided() {
+            return x.collided();
+        }
+
+        boolean yCollided() {
+            return y.collided();
+        }
+
+        boolean zCollided() {
+            return z.collided();
+        }
+
+        MovementEngine.CollisionResult toResult(MovementEngine.Motion desired, boolean previouslyOnGround) {
+            boolean grounded = y.collided() && desired.y() < 0.0
+                    || previouslyOnGround && desired.y() <= 0.0;
+            return new MovementEngine.CollisionResult(
+                    new MovementEngine.Motion(x.distance(), y.distance(), z.distance()),
+                    x.collided(), y.collided(), z.collided(), grounded);
+        }
     }
 }
